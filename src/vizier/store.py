@@ -71,6 +71,15 @@ CREATE TABLE IF NOT EXISTS camps (
     last_seen_turn INTEGER NOT NULL,
     PRIMARY KEY (game_key, x, y)
 );
+-- Leader/civ wiki entries read from a running game, so they're available
+-- with the game closed. Keyed by leader type; rules don't vary per game.
+CREATE TABLE IF NOT EXISTS wiki (
+    leader_type TEXT PRIMARY KEY,
+    leader TEXT NOT NULL,
+    civ TEXT NOT NULL,
+    fetched_at TEXT NOT NULL,
+    payload_json TEXT NOT NULL
+);
 """
 
 
@@ -301,3 +310,33 @@ class Store:
 
     def camps(self, key: str) -> list[dict[str, Any]]:
         return [dict(r) for r in self.db.execute("SELECT * FROM camps WHERE game_key = ?", (key,))]
+
+    # -- wiki cache --------------------------------------------------------
+
+    def save_wiki(self, entry: dict[str, Any]) -> None:
+        from datetime import date
+
+        self.db.execute(
+            "INSERT INTO wiki (leader_type, leader, civ, fetched_at, payload_json) VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(leader_type) DO UPDATE SET leader=excluded.leader, civ=excluded.civ, "
+            "fetched_at=excluded.fetched_at, payload_json=excluded.payload_json",
+            (entry["leader_type"], entry["leader"], entry["civ"], date.today().isoformat(), json.dumps(entry)),
+        )
+        self.db.commit()
+
+    def find_wiki(self, query: str) -> dict[str, Any] | None:
+        """A cached entry by leader type, or by leader/civ name text."""
+        row = self.db.execute("SELECT * FROM wiki WHERE leader_type = ?", (query.upper(),)).fetchone()
+        if row is None and query:
+            like = f"%{query.lower()}%"
+            row = self.db.execute(
+                "SELECT * FROM wiki WHERE lower(leader) LIKE ? OR lower(civ) LIKE ? OR lower(leader_type) LIKE ? "
+                "ORDER BY leader_type LIMIT 1",
+                (like, like, like.replace(" ", "_")),
+            ).fetchone()
+        if row is None:
+            return None
+        return json.loads(row["payload_json"]) | {"cached_on": row["fetched_at"]}
+
+    def wiki_entries(self) -> list[dict[str, Any]]:
+        return [dict(r) for r in self.db.execute("SELECT leader_type, leader, civ, fetched_at FROM wiki ORDER BY civ, leader")]

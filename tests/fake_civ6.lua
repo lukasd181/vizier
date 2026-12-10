@@ -454,3 +454,130 @@ table.insert(GameInfo.Features._rows, { FeatureType = "FEATURE_REEF", Index = 1 
 GameInfo.Features[1] = GameInfo.Features._rows[2]
 GameInfo.Features["FEATURE_REEF"] = GameInfo.Features._rows[2]
 P(5, 3).feature = 1
+
+-- District-planning extras: Industrial Zone (unlocked: the engine lists its
+-- tiles), Aqueduct (not unlocked: estimate path), Government Plaza (unlocked),
+-- adjacency rules as in the live ruleset, a Factory with regional reach, and a
+-- Campus at (1,1) for the Plaza to boost.
+local function add(tbl, row, key)
+  hashSeq = hashSeq + 1
+  row.Index, row.Hash = #tbl._rows, hashSeq
+  table.insert(tbl._rows, row)
+  tbl[row.Index] = row
+  tbl[row[key]] = row
+  return row
+end
+add(GameInfo.Districts, { DistrictType = "DISTRICT_INDUSTRIAL_ZONE", PrereqTech = "TECH_POTTERY" }, "DistrictType")
+add(GameInfo.Districts, { DistrictType = "DISTRICT_AQUEDUCT", PrereqTech = "TECH_MILITARY_ENGINEERING", Aqueduct = true }, "DistrictType")
+add(GameInfo.Districts, { DistrictType = "DISTRICT_GOVERNMENT", PrereqCivic = "CIVIC_CODE_OF_LAWS" }, "DistrictType")
+add(GameInfo.Yields, { YieldType = "YIELD_PRODUCTION" }, "YieldType")
+add(GameInfo.Yields, { YieldType = "YIELD_SCIENCE" }, "YieldType")
+add(GameInfo.Buildings, { BuildingType = "BUILDING_FACTORY", PrereqDistrict = "DISTRICT_INDUSTRIAL_ZONE", RegionalRange = 6 }, "BuildingType")
+GameInfo.DistrictReplaces = gameinfo({}, "CivUniqueDistrictType")
+GameInfo.Adjacency_YieldChanges = gameinfo({
+  { ID = "Aqueduct_Production", YieldType = "YIELD_PRODUCTION", YieldChange = 2, TilesRequired = 1, AdjacentDistrict = "DISTRICT_AQUEDUCT", Self = false, OtherDistrictAdjacent = false },
+  { ID = "Minel_HalfProduction", YieldType = "YIELD_PRODUCTION", YieldChange = 1, TilesRequired = 2, AdjacentImprovement = "IMPROVEMENT_MINE", Self = false, OtherDistrictAdjacent = false },
+  { ID = "Government_Science", YieldType = "YIELD_SCIENCE", YieldChange = 1, TilesRequired = 1, AdjacentDistrict = "DISTRICT_GOVERNMENT", Self = false, OtherDistrictAdjacent = false },
+}, "ID")
+GameInfo.District_Adjacencies = gameinfo({
+  { DistrictType = "DISTRICT_INDUSTRIAL_ZONE", YieldChangeId = "Aqueduct_Production" },
+  { DistrictType = "DISTRICT_INDUSTRIAL_ZONE", YieldChangeId = "Minel_HalfProduction" },
+  { DistrictType = "DISTRICT_CAMPUS", YieldChangeId = "Government_Science" },
+}, "YieldChangeId")
+
+P(1, 1).owner = 0; P(1, 1).district = GameInfo.Districts["DISTRICT_CAMPUS"].Index
+P(1, 0).river = true                 -- the only tile next to the city centre with fresh water
+P(0, 1).adjIZ = 2; P(2, 1).adjIZ = 1 -- what the engine's placement screen would show
+Plot.IsRiver = function(self) return self.river or false end
+Plot.GetAdjacencyYield = function(self, pid, cid, d, y)
+  if GameInfo.Districts[d].DistrictType == "DISTRICT_INDUSTRIAL_ZONE" then return self.adjIZ or 0 end
+  return nil  -- not modelled here: the query falls back to the rule tables
+end
+local DIRS = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 }, { 1, 1 }, { -1, -1 } }
+Map.GetAdjacentPlot = function(x, y, dir) local d = DIRS[dir + 1]; return Map.GetPlot(x + d[1], y + d[2]) end
+CityOperationTypes = { BUILD = 1, PARAM_DISTRICT_TYPE = "PARAM_DISTRICT_TYPE" }
+CityOperationResults = { PLOTS = "PLOTS" }
+CityManager.GetOperationTargets = function(c, op, params)
+  local d = GameInfo.Districts[params.PARAM_DISTRICT_TYPE]
+  if d.DistrictType == "DISTRICT_INDUSTRIAL_ZONE" then return { PLOTS = { P(0, 1).idx, P(2, 1).idx } } end
+  if d.DistrictType == "DISTRICT_GOVERNMENT" then return { PLOTS = { P(1, 0).idx, P(0, 1).idx, P(2, 1).idx } } end
+  return {}
+end
+
+-- Per-district ranking extras: a Theater (not unlocked: estimate path) with
+-- the live rules (+2 next to a wonder or an Entertainment Complex, +1 per 2
+-- districts), an Entertainment Complex as its partner, an Encampment that
+-- can't touch a city centre, and a built wonder at (3,1).
+add(GameInfo.Districts, { DistrictType = "DISTRICT_THEATER", PrereqTech = "TECH_MILITARY_ENGINEERING" }, "DistrictType")
+add(GameInfo.Districts, { DistrictType = "DISTRICT_ENTERTAINMENT_COMPLEX", PrereqTech = "TECH_MILITARY_ENGINEERING" }, "DistrictType")
+add(GameInfo.Districts, { DistrictType = "DISTRICT_ENCAMPMENT", PrereqTech = "TECH_MILITARY_ENGINEERING", NoAdjacentCity = true }, "DistrictType")
+add(GameInfo.Yields, { YieldType = "YIELD_CULTURE" }, "YieldType")
+for _, r in ipairs({
+  { ID = "Theater_Wonder", YieldType = "YIELD_CULTURE", YieldChange = 2, TilesRequired = 1, AdjacentWonder = true },
+  { ID = "Theater_EC", YieldType = "YIELD_CULTURE", YieldChange = 2, TilesRequired = 1, AdjacentDistrict = "DISTRICT_ENTERTAINMENT_COMPLEX" },
+  { ID = "Theater_District", YieldType = "YIELD_CULTURE", YieldChange = 1, TilesRequired = 2, OtherDistrictAdjacent = true },
+}) do
+  add(GameInfo.Adjacency_YieldChanges, r, "ID")
+  add(GameInfo.District_Adjacencies, { DistrictType = "DISTRICT_THEATER", YieldChangeId = r.ID }, "YieldChangeId")
+end
+P(3, 1).wonder = 0
+P(0, 0).district = GameInfo.Districts["DISTRICT_CITY_CENTER"].Index
+Plot.GetWonderType = function(self) return self.wonder or -1 end
+
+-- Wiki extras: America's leaders and uniques as the live ruleset has them
+-- (values from DebugGameplay.sqlite), and player 0 playing Bull Moose Teddy.
+GameInfo.Leaders = gameinfo({
+  { LeaderType = "LEADER_DEFAULT" },
+  { LeaderType = "LEADER_T_ROOSEVELT", Name = "Teddy Roosevelt (Bull Moose)" },
+  { LeaderType = "LEADER_T_ROOSEVELT_ROUGHRIDER", Name = "Teddy Roosevelt (Rough Rider)" },
+  { LeaderType = "LEADER_HOJO", Name = "Hojo Tokimune" },
+  { LeaderType = "LEADER_MINOR_CIV_GRANADA", InheritFrom = "LEADER_MINOR_CIV_MILITARISTIC" },
+}, "LeaderType")
+GameInfo.Civilizations = gameinfo({
+  { CivilizationType = "CIVILIZATION_AMERICA", Name = "America" },
+  { CivilizationType = "CIVILIZATION_JAPAN", Name = "Japan" },
+}, "CivilizationType")
+GameInfo.CivilizationLeaders = gameinfo({
+  { CivilizationType = "CIVILIZATION_AMERICA", LeaderType = "LEADER_T_ROOSEVELT" },
+  { CivilizationType = "CIVILIZATION_AMERICA", LeaderType = "LEADER_T_ROOSEVELT_ROUGHRIDER" },
+  { CivilizationType = "CIVILIZATION_JAPAN", LeaderType = "LEADER_HOJO" },
+}, "LeaderType")
+GameInfo.Traits = gameinfo({
+  { TraitType = "TRAIT_LEADER_ANTIQUES_AND_PARKS", Name = "Antiquities and Parks", Description = "Breathtaking tiles next to mountains: +2 science" },
+  { TraitType = "TRAIT_LEADER_ROOSEVELT_COROLLARY", Name = "Roosevelt Corollary", Description = "+5 strength on your home continent" },
+  { TraitType = "TRAIT_LEADER_UNIT_AMERICAN_ROUGH_RIDER" },
+  { TraitType = "TRAIT_CIVILIZATION_FOUNDING_FATHERS", Name = "Founding Fathers", Description = "Diplomatic slots become wildcards" },
+  { TraitType = "TRAIT_CIVILIZATION_BUILDING_FILM_STUDIO", Name = "LOC_TRAIT_FILM_NAME", Description = "LOC_TRAIT_CIVILIZATION_BUILDING_FILM_STUDIO_DESCRIPTION" },
+  { TraitType = "TRAIT_LEADER_CULTURAL_MAJOR_CIV" },
+}, "TraitType")
+GameInfo.LeaderTraits = gameinfo({
+  { LeaderType = "LEADER_T_ROOSEVELT", TraitType = "TRAIT_LEADER_ANTIQUES_AND_PARKS" },
+  { LeaderType = "LEADER_T_ROOSEVELT", TraitType = "TRAIT_LEADER_CULTURAL_MAJOR_CIV" },
+  { LeaderType = "LEADER_T_ROOSEVELT_ROUGHRIDER", TraitType = "TRAIT_LEADER_ROOSEVELT_COROLLARY" },
+  { LeaderType = "LEADER_T_ROOSEVELT_ROUGHRIDER", TraitType = "TRAIT_LEADER_UNIT_AMERICAN_ROUGH_RIDER" },
+}, "TraitType")
+GameInfo.CivilizationTraits = gameinfo({
+  { CivilizationType = "CIVILIZATION_AMERICA", TraitType = "TRAIT_CIVILIZATION_FOUNDING_FATHERS" },
+  { CivilizationType = "CIVILIZATION_AMERICA", TraitType = "TRAIT_CIVILIZATION_BUILDING_FILM_STUDIO" },
+}, "TraitType")
+add(GameInfo.Units, { UnitType = "UNIT_AMERICAN_ROUGH_RIDER", Name = "Rough Rider", Description = "Heavy cavalry, +10 on hills",
+  TraitType = "TRAIT_LEADER_UNIT_AMERICAN_ROUGH_RIDER", Cost = 385, Combat = 67, BaseMoves = 5, PrereqTech = "TECH_BALLISTICS" }, "UnitType")
+add(GameInfo.Buildings, { BuildingType = "BUILDING_FILM_STUDIO", Name = "Film Studio", Description = "+100% tourism",
+  TraitType = "TRAIT_CIVILIZATION_BUILDING_FILM_STUDIO", Cost = 440, PrereqTech = "TECH_RADIO" }, "BuildingType")
+GameInfo.UnitReplaces = gameinfo({ { CivUniqueUnitType = "UNIT_AMERICAN_ROUGH_RIDER", ReplacesUnitType = "UNIT_CUIRASSIER" } }, "CivUniqueUnitType")
+GameInfo.BuildingReplaces = gameinfo({ { CivUniqueBuildingType = "BUILDING_FILM_STUDIO", ReplacesBuildingType = "BUILDING_BROADCAST_CENTER" } }, "CivUniqueBuildingType")
+GameInfo.StartBiasTerrains = gameinfo({ { CivilizationType = "CIVILIZATION_AMERICA", TerrainType = "TERRAIN_GRASS_MOUNTAIN", Tier = 3 } }, "TerrainType")
+GameInfo.Agendas = gameinfo({ { AgendaType = "AGENDA_BULL_MOOSE", Name = "The Bull Moose", Description = "Likes civs with high-appeal land" } }, "AgendaType")
+GameInfo.HistoricalAgendas = gameinfo({ { LeaderType = "LEADER_T_ROOSEVELT", AgendaType = "AGENDA_BULL_MOOSE" } }, "LeaderType")
+PlayerConfigurations[0].GetLeaderTypeName = function() return "LEADER_T_ROOSEVELT" end
+
+-- Appeal extras: woods, mines and appeal values from the ruleset
+add(GameInfo.Features, { FeatureType = "FEATURE_FOREST", Appeal = 1 }, "FeatureType")
+add(GameInfo.Improvements, { ImprovementType = "IMPROVEMENT_MINE", Appeal = -1 }, "ImprovementType")
+add(GameInfo.Yields, { YieldType = "YIELD_FAITH" }, "YieldType")
+
+-- Features and appeal show on revealed plots (as the game's tooltip does), so
+-- the planted hidden forest lives on an unrevealed plot; (4,0), revealed but
+-- out of sight, has ordinary woods the player can see on the map.
+P(4, 0).feature = GameInfo.Features["FEATURE_FOREST"].Index
+P(4, 5).feature = GameInfo.Features["FEATURE_HIDDEN_FOREST"].Index

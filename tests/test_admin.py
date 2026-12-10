@@ -71,3 +71,76 @@ def test_platform_paths(plat, monkeypatch, tmp_path):
     assert p.app_options[0].name == "AppOptions.txt"
     assert p.mods_dir[0].name == "Mods" and "Civilization VI" in str(p.mods_dir[0])
     assert p.claude_desktop_config.name == "claude_desktop_config.json"
+
+
+# --- Windows -------------------------------------------------------------------
+
+
+def test_windows_documents_follow_onedrive(monkeypatch, tmp_path):
+    from vizier import paths
+
+    moved = tmp_path / "OneDrive - Contoso" / "Documents"
+    monkeypatch.setattr(paths, "_registry", lambda key, value: str(moved) if value == "Personal" else None)
+    docs = paths.windows_documents(tmp_path)
+    assert docs[0] == moved  # the registry's real Documents folder comes first
+    assert tmp_path / "Documents" in docs
+
+
+def test_steam_libraries_read_libraryfolders(monkeypatch, tmp_path):
+    from vizier import paths
+
+    steam = tmp_path / "Steam"
+    (steam / "steamapps").mkdir(parents=True)
+    (steam / "steamapps" / "libraryfolders.vdf").write_text(
+        '"libraryfolders"\n{\n "0" { "path" "C:\\\\Program Files (x86)\\\\Steam" }\n'
+        ' "1" { "path" "D:\\\\SteamLibrary" }\n}\n'
+    )
+    monkeypatch.setattr(paths, "_registry", lambda key, value: str(steam) if value == "SteamPath" else None)
+    monkeypatch.delenv("ProgramFiles(x86)", raising=False)
+    monkeypatch.delenv("ProgramFiles", raising=False)
+    libs = [str(p) for p in paths.steam_libraries()]
+    assert libs[0] == str(steam) and "D:\\SteamLibrary" in libs
+
+
+def test_claude_config_for_packaged_app(tmp_path):
+    from vizier.paths import _claude_config_windows
+
+    roaming, local = tmp_path / "Roaming", tmp_path / "Local"
+    assert _claude_config_windows(roaming, local) == roaming / "Claude" / "claude_desktop_config.json"
+    packaged = local / "Packages" / "Claude_pzs8sxrjxfjjc" / "LocalCache" / "Roaming" / "Claude"
+    packaged.mkdir(parents=True)
+    assert _claude_config_windows(roaming, local) == packaged / "claude_desktop_config.json"
+
+
+@pytest.fixture
+def windows_paths(tmp_path, monkeypatch):
+    paths = CivPaths("windows", [tmp_path / "missing" / "AppOptions.txt"], [tmp_path / "My Games" / "Mods"],
+                     tmp_path / "Claude" / "claude_desktop_config.json", [tmp_path / "no-sdk"])
+    (tmp_path / "My Games").mkdir()
+    monkeypatch.setattr(admin, "civ_paths", lambda: paths)
+    monkeypatch.setattr(admin, "firetuner_running", lambda: True)
+    monkeypatch.setenv("VIZIER_DB", str(tmp_path / "db.sqlite3"))
+    return paths
+
+
+def test_windows_setup_guides_through_sdk_and_game_option(windows_paths, capsys):
+    assert admin.setup(yes=True, claude_desktop=False) == 0
+    out = capsys.readouterr().out
+    assert "Civ VI SDK not found" in out and "Steam" in out and "Tools" in out
+    assert "FireTuner is open" in out
+    assert "Options → Game → 'Tuner (disables achievements)'" in out  # no AppOptions.txt needed on Windows
+    assert (windows_paths.mods_dir[0] / "VizierAlerts" / "VizierAlerts.modinfo").exists()
+
+
+def test_windows_doctor_flags_missing_sdk_and_firetuner(windows_paths, capsys):
+    assert admin.doctor(port=1) == 1
+    out = capsys.readouterr().out
+    assert "Civ VI SDK" in out and "FireTuner app" in out
+    assert "AppOptions.txt not found; make sure Options" in out  # a warning, not a failure, on Windows
+
+
+def test_setup_refuses_wsl(fake_paths, monkeypatch, capsys):
+    monkeypatch.setattr(admin, "is_wsl", lambda: True)
+    assert admin.setup(yes=True) == 1
+    assert "WSL" in capsys.readouterr().out
+    assert admin.tuner_setting(fake_paths.app_options[0]) == 0  # nothing changed

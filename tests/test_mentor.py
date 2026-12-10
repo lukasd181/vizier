@@ -185,6 +185,9 @@ def test_turn_review_shows_cities_and_units(mentor):
     text = nr.turn_review(rv, snap, goal)
     assert "Kyoto (pop 7, capital): building Library, 4 turn(s)" in text
     assert "Nagoya (pop 6): building NOTHING" in text and "loyalty 40 (-5.0)" in text
+    # what each city already has, so advice doesn't suggest it again
+    assert "has: Monument · districts: Campus" in text
+    assert "has: no buildings · districts: none" in text
     # civilians in danger are listed first
     units = text.split("Units:")[1].strip().splitlines()
     assert units[0].startswith("Builder at (12,12)") and "Barbarian Horseman 2 tile(s) away!" in units[0]

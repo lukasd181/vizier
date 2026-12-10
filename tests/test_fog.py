@@ -16,12 +16,13 @@ def test_unrevealed_tiles_dropped():
     assert (20, 20) not in {(t.x, t.y) for t in tiles}
 
 
-def test_revealed_not_visible_keeps_only_static_facts():
+def test_revealed_not_visible_keeps_what_the_tooltip_shows():
     rows = json.loads(MIDGAME.read_text())["tiles"]
     t = next(t for t in FogFilter(full_vision=False).tiles(rows) if (t.x, t.y) == (18, 11))
-    assert t.terrain == "TERRAIN_TUNDRA"
-    assert t.resource == "RESOURCE_DEER"
-    assert (t.improvement, t.district, t.feature, t.owner, t.has_road, t.appeal) == ("", "", "", "", False, None)
+    # terrain, resource, woods and appeal: the game's hover tooltip shows these on explored tiles
+    assert (t.terrain, t.resource, t.feature, t.appeal) == ("TERRAIN_TUNDRA", "RESOURCE_DEER", "FEATURE_FOREST", -1)
+    # what someone could have changed since you last looked stays hidden
+    assert (t.improvement, t.district, t.owner, t.has_road) == ("", "", "", False)
 
 
 def test_resource_hidden_by_tech_is_blanked():

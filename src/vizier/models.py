@@ -105,6 +105,9 @@ class EmpireSnapshot:
     turn: int
     civ: str
     leader: str
+    leader_type: str = ""  # LEADER_T_ROOSEVELT vs LEADER_T_ROOSEVELT_ROUGHRIDER: same name, different persona
+    civ_type: str = ""
+    era_index: int = -1  # 0 = ancient ... 8 = future (GameInfo.Eras order)
     difficulty: str = ""
     speed_multiplier: int = 100  # 67 quick, 100 standard, 150 epic, 300 marathon
     era: str = ""
@@ -213,6 +216,7 @@ class TileView:
     worked: bool = False
     has_road: bool = False
     appeal: int | None = None
+    river: bool = False
     visible: bool = False  # currently in sight (vs. only revealed)
 
 

@@ -13,7 +13,7 @@ import logging
 from typing import Any
 
 from vizier.sources import lua_queries as mq
-from vizier.sources.base import MultiplayerGame, SnapshotResult
+from vizier.sources.base import SnapshotResult
 from vizier.tuner import GameConnection
 
 log = logging.getLogger(__name__)
@@ -39,11 +39,8 @@ class TunerSource:
         return mq.parse_identity(await self._write(mq.build_identity_query()))
 
     async def _write(self, lua: str, timeout: float = 10.0) -> list[str]:
-        """Every query goes through here, behind the single-player guard."""
-        lines = await self.conn.execute_write(mq.LUA_SINGLE_PLAYER_GUARD + lua, timeout=timeout)
-        if lines and lines[0].strip() == "ERR:MULTIPLAYER":
-            raise MultiplayerGame("multiplayer game loaded")
-        return lines
+        """Every query goes through here."""
+        return await self.conn.execute_write(lua, timeout=timeout)
 
     async def snapshot(self, known_camps: list[tuple[int, int]]) -> SnapshotResult:
         emp = mq.parse_empire(await self._write(mq.build_empire_query(), timeout=20.0))
@@ -81,6 +78,9 @@ class TunerSource:
             "turn": ov.get("turn", 0),
             "civ": ov.get("civ", ""),
             "leader": ov.get("leader", ""),
+            "leader_type": ov.get("leader_type", ""),
+            "civ_type": ov.get("civ_type", ""),
+            "era_index": ov.get("era_index", -1),
             "difficulty": emp["difficulty"],
             "speed_multiplier": emp["speed_multiplier"],
             "era": era_name,
@@ -149,6 +149,21 @@ class TunerSource:
 
     async def settle_spots(self, limit: int) -> tuple[list[dict[str, Any]], int]:
         return mq.parse_settle(await self._write(mq.build_settle_query(limit), timeout=20.0))
+
+    async def district_plan(self, limit: int) -> dict[str, Any]:
+        return mq.parse_district_plan(await self._write(mq.build_district_plan_query(limit), timeout=30.0))
+
+    async def district_sites(self, district: str, limit: int) -> dict[str, Any]:
+        return mq.parse_district_sites(await self._write(mq.build_district_sites_query(district, limit), timeout=30.0))
+
+    async def civ_wiki(self, query: str) -> dict[str, Any]:
+        return mq.parse_civ_wiki(await self._write(mq.build_civ_wiki_query(query), timeout=20.0))
+
+    async def appeal_map(self, city_id: int | None) -> dict[str, Any]:
+        return mq.parse_appeal(await self._write(mq.build_appeal_query(city_id), timeout=30.0))
+
+    async def city_states(self) -> dict[str, Any]:
+        return mq.parse_city_states(await self._write(mq.build_city_states_query(), timeout=15.0))
 
     async def park_sites(self) -> list[dict[str, Any]]:
         return mq.parse_park_sites(await self._write(mq.build_park_sites_query(), timeout=10.0))

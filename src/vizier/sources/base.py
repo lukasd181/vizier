@@ -33,10 +33,6 @@ class SourceUnavailable(RuntimeError):
     """The source can't answer this (e.g. no live game for a tile query)."""
 
 
-class MultiplayerGame(RuntimeError):
-    """The loaded game is multiplayer; Vizier is single-player only."""
-
-
 @runtime_checkable
 class StateSource(Protocol):
     name: str
@@ -63,6 +59,28 @@ class StateSource(Protocol):
 
     async def settle_spots(self, limit: int) -> tuple[list[dict[str, Any]], int]:
         """Best revealed legal city sites, and how many candidates were scored."""
+        ...
+
+    async def district_plan(self, limit: int) -> dict[str, Any]:
+        """Ranked tiles for Industrial Zone + Aqueduct and the Government Plaza
+        (lua_queries.parse_district_plan's shape)."""
+        ...
+
+    async def civ_wiki(self, query: str) -> dict[str, Any]:
+        """A leader's and civ's uniques from the ruleset (parse_civ_wiki's shape)."""
+        ...
+
+    async def appeal_map(self, city_id: int | None) -> dict[str, Any]:
+        """Appeal and its drivers for your tiles (parse_appeal's shape)."""
+        ...
+
+    async def city_states(self) -> dict[str, Any]:
+        """Met city-states, envoys and trade routes (parse_city_states's shape)."""
+        ...
+
+    async def district_sites(self, district: str, limit: int) -> dict[str, Any]:
+        """Ranked tiles and partner districts for one district type
+        (lua_queries.parse_district_sites's shape)."""
         ...
 
 

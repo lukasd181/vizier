@@ -24,10 +24,12 @@ from mcp.server.fastmcp import Context, FastMCP
 
 from vizier import benchmarks as bm
 from vizier import goals as goals_mod
+from vizier import leaders
 from vizier import narrate as nr
+from vizier import playbooks
 from vizier.mentor import CityNotFound, Mentor
 from vizier.models import Goal
-from vizier.sources.base import MultiplayerGame, SourceUnavailable
+from vizier.sources.base import SourceUnavailable
 from vizier.store import Store
 
 log = logging.getLogger(__name__)
@@ -76,12 +78,6 @@ async def _run(ctx: Context, fn: Callable[[Mentor], Awaitable[str]]) -> str:
             f"Can't reach the game: {e}\n"
             "Check: Civ 6 is running with a game loaded, EnableTuner is 1 in AppOptions.txt, "
             "and nothing else (FireTuner, the civ6-mcp server) holds the single tuner connection."
-        )
-    except MultiplayerGame:
-        return (
-            "Vizier is single-player only, and the loaded game is multiplayer (online, LAN, hotseat or "
-            "PlayByCloud). It hasn't read or changed anything. Coaching a player live against other humans "
-            "would be an unfair advantage, so this is deliberate. Load a single-player game to continue."
         )
     except (CityNotFound, SourceUnavailable, ValueError) as e:
         return str(e)
@@ -346,6 +342,214 @@ async def rank_settle_spots(ctx: Context, top: int = 3, pin: bool = False) -> st
     return await _run(ctx, go)
 
 
+@mcp.tool()
+async def plan_districts(ctx: Context, district: str = "all", top: int = 3, pin: bool = False) -> str:
+    """Where should the Industrial Zone, Aqueduct and Government Plaza go?
+
+    For every city: the best Industrial Zone tiles, each paired with the
+    Aqueduct tile next to it (+2 production to the zone in the standard
+    rules), how many city centres its Factory and Power Plant would reach,
+    and the tile you'd give up. For the Government Plaza (one per civ, +1 to
+    each adjacent district): the tiles in any city that boost the most
+    existing districts and leave room for more.
+
+    Exact once a district is unlocked: legal tiles and adjacency are the
+    game's own (the numbers its placement screen shows). Before that, they
+    follow the loaded ruleset's adjacency tables and are marked as estimates.
+
+    Any other specialty district works too ("campus", "holy site",
+    "theater", "commercial hub", "harbor", "entertainment complex",
+    "water park", "encampment", "aerodrome", "spaceport", "dam"...): each city
+    without one gets its best tiles by adjacency, plus the best partner
+    district to put next to it (Theater + Entertainment Complex, Commercial
+    Hub + Harbor, anything + Government Plaza), all from the ruleset.
+
+    Args:
+        district: "all", "industrial", "aqueduct", "government", or any
+            district name
+        top: options per city (1-5)
+        pin: drop map tacks with the district icons on the #1 picks (saved
+            in the game file; clear_highlights removes them)
+    """
+    which = district.strip().lower().replace(" ", "_")
+    which = {"industrial_zone": "industrial", "iz": "industrial", "government_plaza": "government", "plaza": "government",
+             "gov": "government", "production": "industrial"}.get(which, which)
+    if which not in ("all", "industrial", "aqueduct", "government"):
+        alias = {"theater_square": "THEATER", "water_park": "WATER_ENTERTAINMENT_COMPLEX",
+                 "harbour": "HARBOR", "commercial": "COMMERCIAL_HUB", "entertainment": "ENTERTAINMENT_COMPLEX"}
+        dtype = "DISTRICT_" + alias.get(which, which).upper().removeprefix("DISTRICT_")
+        if not dtype.replace("_", "").isalnum():
+            return f"Unknown district '{district}'."
+        return await _run(ctx, lambda m: _district_sites(m, dtype, top, pin))
+
+    async def go(m: Mentor) -> str:
+        plan = await m.district_plan(top)
+        text = nr.district_plan(plan, which)
+        if pin and m.writer is not None:
+            picks: list[tuple[int, int, str, str]] = []
+            seen: set[int] = set()
+            if which in ("all", "industrial", "aqueduct"):
+                for r in plan["industrial"]:
+                    if r["city_id"] not in seen:
+                        seen.add(r["city_id"])
+                        if which != "aqueduct":
+                            picks.append((r["x"], r["y"], "Industrial Zone", r["district"]))
+                        if r["aqueduct"]:
+                            picks.append((*r["aqueduct"], "Aqueduct", "DISTRICT_AQUEDUCT"))
+            if which in ("all", "government") and plan["government"]:
+                g = plan["government"][0]
+                picks.append((g["x"], g["y"], "Government Plaza", "DISTRICT_GOVERNMENT"))
+            picks = picks[:5]
+            if picks:
+                await m.highlight([(x, y) for x, y, _, _ in picks], "green", "", False, True)
+                for x, y, label, icon in picks:
+                    await m.writer.add_pin(x, y, label, icon)
+                text += f"\nPinned {len(picks)} pick(s) with the district icons and moved the camera to the first."
+        return text
+
+    return await _run(ctx, go)
+
+
+async def _district_sites(m: Mentor, dtype: str, top: int, pin: bool) -> str:
+    res = await m.district_sites(dtype, top)
+    text = nr.district_sites(res)
+    if pin and m.writer is not None:
+        picks: list[tuple[int, int, str, str]] = []
+        seen: set[int] = set()
+        for r in res["sites"]:
+            if r["city_id"] in seen:
+                continue
+            seen.add(r["city_id"])
+            picks.append((r["x"], r["y"], nr._plain(res["district"]), r["district_type"]))
+            if r["partner"]:
+                picks.append((*r["partner_at"], nr._plain(r["partner"]), r["partner"]))
+        picks = picks[:5]
+        if picks:
+            await m.highlight([(x, y) for x, y, _, _ in picks], "green", "", False, True)
+            for x, y, label, icon in picks:
+                await m.writer.add_pin(x, y, label, icon)
+            text += f"\nPinned {len(picks)} pick(s) with the district icons and moved the camera to the first."
+    return text
+
+
+# ---------------------------------------------------------------------------
+# Wiki and leader guides
+# ---------------------------------------------------------------------------
+
+
+@mcp.tool(annotations={"readOnlyHint": True})
+async def civ_wiki(ctx: Context, leader: str = "") -> str:
+    """Wiki entry for any leader or civilization: abilities, unique units,
+    buildings, districts and improvements, start bias and AI agenda.
+
+    Read from the game's own rules and text, so mods and patches are
+    reflected, and saved in Vizier's database: anything looked up once also
+    works with the game closed.
+
+    Args:
+        leader: a leader or civ ("bull moose", "rough rider", "Gorgo",
+            "Korea", "LEADER_SALADIN"); empty = the leader you're playing
+    """
+
+    async def go(m: Mentor) -> str:
+        return nr.civ_wiki(await m.civ_wiki(leader))
+
+    return await _run(ctx, go)
+
+
+@mcp.tool(annotations={"readOnlyHint": True})
+async def get_leader_guide(ctx: Context, leader: str = "", brief: bool = False, against: bool = False) -> str:
+    """How to play a leader, and how you're doing at it in this game.
+
+    For leaders with a curated playbook (America: Bull Moose Teddy, Rough
+    Rider Teddy, Abraham Lincoln): their verified abilities, victory lean,
+    core loop, goals for your current era, a live checklist (done / overdue /
+    next), and picks for governments, policies, wonders, pantheon, city-states
+    and Great People. Other leaders get their wiki entry from the game.
+
+    Args:
+        leader: leader or civ name; empty = the leader you're playing
+        brief: only the current-era goals, checklist and things to avoid
+        against: add how to play against this leader (useful for a rival)
+    """
+
+    async def go(m: Mentor) -> str:
+        snap = None
+        try:
+            snap = await m.snapshot()
+        except (ConnectionError, OSError, SourceUnavailable):
+            pass  # the playbook still works without a game
+        target = leader or (snap.leader_type or snap.leader if snap else "")
+        if not target:
+            return "Can't reach the game to see who you're playing. Name a leader, e.g. get_leader_guide('bull moose')."
+        found = playbooks.find(target)
+        if found is None and (hit := playbooks.for_leader(target.upper())):
+            found = (hit[0], target.upper())
+        if found and found[1] is None:
+            civ = found[0]
+            lines = [f"{civ['name']} has {len(civ['leaders'])} leaders with playbooks:"]
+            lines += [f"- {ld['persona']}: {ld['tagline']}" for ld in civ["leaders"].values()]
+            lines += ["", "Civilization notes:"] + [f"- {n}" for n in civ["civ_notes"]]
+            return "\n".join(lines + ["", "Ask for one by name, e.g. get_leader_guide('rough rider')."])
+        if found is None:
+            wiki = await m.civ_wiki(target)
+            return nr.civ_wiki(wiki) + "\n\nNo curated playbook for this leader yet; the entry above is the game's own description."
+        civ, ltype = found
+        try:
+            wiki = await m.civ_wiki(ltype)
+        except SourceUnavailable:
+            wiki = None
+        goal = await m.goal() if snap else None
+        text = nr.leader_guide(civ, ltype, wiki, snap, goal, brief)
+        if against:
+            text += "\n\n" + nr.leader_counter(civ, ltype)
+        return text
+
+    return await _run(ctx, go)
+
+
+@mcp.tool()
+async def find_appeal_tiles(ctx: Context, city: str = "", highlight: bool = False) -> str:
+    """Bull Moose Teddy's tiles: which get +2 science (Breathtaking, next to a
+    mountain or natural wonder) or +2 culture (Breathtaking, next to woods or
+    a wonder) now, which are 1-2 appeal short, and what would close the gap
+    (remove a mine or quarry next to it, a Holy Site / Theater / Preserve /
+    Entertainment Complex beside it, or woods after Conservation). For other
+    leaders it's an appeal map for National Parks and Beach Resorts.
+
+    Args:
+        city: one city (name), or empty for all
+        highlight: highlight the tiles closest to Breathtaking
+    """
+
+    async def go(m: Mentor) -> str:
+        snap = await m.snapshot()
+        cid = (await m.resolve_city(city)).city_id if city else None
+        rep = leaders.appeal_report(await m.appeal_map(cid), snap)
+        text = nr.appeal_tiles(rep)
+        near = [(t["x"], t["y"]) for t in rep["tiles"] if t["status"] == "near"][:10]
+        if highlight and near:
+            await m.highlight(near, "green", "", False, True)
+            text += f"\nHighlighted the {len(near)} tile(s) closest to Breathtaking."
+        return text
+
+    return await _run(ctx, go)
+
+
+@mcp.tool(annotations={"readOnlyHint": True})
+async def plan_city_states(ctx: Context) -> str:
+    """Where your next Trader and envoys do the most: every met city-state
+    with your envoys, the suzerain, your trade routes and distance. As Rough
+    Rider Teddy, envoys in a city-state you trade with count double, so it
+    puts trade routes first."""
+
+    async def go(m: Mentor) -> str:
+        snap = await m.snapshot()
+        return nr.city_state_plan(leaders.city_state_plan(await m.city_states(), snap))
+
+    return await _run(ctx, go)
+
+
 @mcp.tool(annotations={"readOnlyHint": True})
 async def find_park_sites(ctx: Context) -> str:
     """Tiles where a Naturalist could start a National Park now.
@@ -517,6 +721,18 @@ def plan_victory(victory: str = "") -> str:
         "how far ahead or behind the benchmarks I am, and the 3 most important things for the next "
         "10-20 turns. Offer to save each as a commitment with add_commitment. Don't spoil surprises: "
         "no full-game plans."
+    )
+
+
+@mcp.prompt(name="leader-coach")
+def leader_coach(leader: str = "") -> str:
+    """Coach me as my leader (or another one)."""
+    who = f"'{leader}'" if leader else "the leader I'm playing"
+    return (
+        f"Call get_leader_guide for {who} with brief=true. In at most five bullets, tell me what this leader "
+        "should be doing right now: the overdue or next checklist items first, then this era's goals that fit my "
+        "game. If I'm Bull Moose Teddy, offer find_appeal_tiles; if I'm Rough Rider Teddy, offer plan_city_states. "
+        "Explain why each matters for this leader, and don't repeat the whole guide."
     )
 
 

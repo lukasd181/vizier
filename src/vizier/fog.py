@@ -7,10 +7,12 @@ records into the views rules and tools consume. The Lua queries already
 filter at the source; this is the second, testable layer.
 
 Rules:
-  * Tiles must be revealed. For revealed-but-not-visible plots only static
-    facts survive (terrain, and resources the player's techs reveal);
-    improvements, owners, districts, roads, pillage state and appeal can
-    change after the player last looked, so they are blanked.
+  * Tiles must be revealed. For revealed-but-not-visible plots, what the
+    game's own plot tooltip shows on hover survives: terrain, features
+    (woods, marsh...), rivers, appeal, and resources the player's techs
+    reveal (PlotToolTip.lua only checks IsRevealed). Improvements, owners,
+    districts, roads, pillage state and who works the tile are blanked: they
+    can change after the player last looked.
   * Resources only when resource_visible (the engine's IsResourceVisible).
   * Rivals only when met.
   * Barbarian camps only when seen; remembered camps carry their last-seen turn.
@@ -34,7 +36,6 @@ FULL_VISION_BANNER = (
 )
 
 _DYNAMIC_TILE_FIELDS = (
-    "feature",
     "improvement",
     "pillaged",
     "district",
@@ -43,7 +44,6 @@ _DYNAMIC_TILE_FIELDS = (
     "city_id",
     "worked",
     "has_road",
-    "appeal",
 )
 _TILE_DEFAULTS = {f.name: f.default for f in TileView.__dataclass_fields__.values()}
 

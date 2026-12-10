@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 
 from vizier import benchmarks as bm
 from vizier.models import SEVERITY_CRITICAL, Alert
-from vizier.rules import diplomacy, empire, era, expansion, planning, safety, sanity, tempo, victory  # noqa: F401  (registers rules)
+from vizier.rules import diplomacy, empire, era, expansion, leader, planning, safety, sanity, tempo, victory  # noqa: F401  (registers rules)
 from vizier.rules.base import RULES, SANITY_RULES, RuleContext
 
 MAX_ALERTS = 3

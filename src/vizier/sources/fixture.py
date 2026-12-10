@@ -9,7 +9,8 @@ Format (all keys optional except identity and snapshot):
       "city_needs": {"<city_id>": {...parse_city_needs output...}},
       "production": {"<city_id>": [{category, item_name, cost, turns, gold_cost}]},
       "policies": {"government": ..., "slots": [...], "available": [...]},
-      "parks": [{x, y, appeal, city_id, city}]
+      "parks": [{x, y, appeal, city_id, city}],
+      "districts": {...parse_district_plan output...}
     }
 
 Raw rows may deliberately include hidden data: the fog tests rely on it.
@@ -90,6 +91,34 @@ class FixtureSource:
     async def settle_spots(self, limit: int) -> tuple[list[dict[str, Any]], int]:
         spots = self.data.get("settle", [])
         return spots[:limit], len(spots)
+
+    async def district_plan(self, limit: int) -> dict[str, Any]:
+        if "districts" not in self.data:
+            raise SourceUnavailable("no recorded district plan")
+        return self.data["districts"]
+
+    async def civ_wiki(self, query: str) -> dict[str, Any]:
+        entries = self.data.get("wiki", {})
+        key = query.upper() or self.data["snapshot"]["game"].get("leader_type", "")
+        if key not in entries:
+            raise SourceUnavailable(f"no recorded wiki entry for {query or 'your leader'}")
+        return entries[key]
+
+    async def appeal_map(self, city_id: int | None) -> dict[str, Any]:
+        if "appeal" not in self.data:
+            raise SourceUnavailable("no recorded appeal map")
+        return self.data["appeal"]
+
+    async def city_states(self) -> dict[str, Any]:
+        if "city_states" not in self.data:
+            raise SourceUnavailable("no recorded city-states")
+        return self.data["city_states"]
+
+    async def district_sites(self, district: str, limit: int) -> dict[str, Any]:
+        recorded = self.data.get("district_sites", {}).get(district)
+        if recorded is None:
+            raise SourceUnavailable(f"no recorded sites for {district}")
+        return recorded
 
     # UIWriter — records calls so tests can assert on them
     async def highlight(self, tiles: list[tuple[int, int]], color: str, look_at: bool) -> int:

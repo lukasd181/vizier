@@ -81,6 +81,11 @@ def _city_lines(snap: EmpireSnapshot) -> list[str]:
             f"{c.production:.0f} production · amenities {c.net_amenities:+d} · "
             f"housing {c.housing:.0f} for {c.population} pop{loyalty}"
         )
+        # What's already there, so advice never suggests a building the city has.
+        districts = [_name(d) for d in c.districts if d != "DISTRICT_CITY_CENTER"]
+        buildings = [_name(b) for b in c.buildings if b != "BUILDING_PALACE"]
+        has = ", ".join(buildings) or "no buildings"
+        out.append(f"    has: {has} · districts: {', '.join(districts) or 'none'}")
     return out
 
 
@@ -311,6 +316,10 @@ def settle_spots(spots: list[dict[str, Any]], total: int) -> str:
             if s.get("adjacent_reefs"):
                 bits.append(f"{s['adjacent_reefs']} reef")
             tags.append(f"Campus adjacency nearby ~+{s['campus_adjacency']}" + (f" ({', '.join(bits)})" if bits else ""))
+        if s.get("breathtaking_nearby"):
+            tags.append(f"{s['breathtaking_nearby']} Breathtaking tile(s) next to mountains or woods within 2 tiles")
+        if s.get("site_feature"):
+            tags.append(f"city tile is {_plain(s['site_feature'])}: settling clears it")
         if s["strategics"]:
             tags.append(f"{s['strategics']} strategic")
         if s["foreign_tiles"]:
@@ -324,4 +333,294 @@ def settle_spots(spots: list[dict[str, Any]], total: int) -> str:
         if s["unrevealed_nearby"] >= 4:
             out.append(f"   {s['unrevealed_nearby']} nearby tiles still unexplored: worth a look before committing")
     out.append("Scores weigh nearby food and production (first ring double), fresh water, luxuries, hills and mountains; only revealed tiles count.")
+    if spots and spots[0].get("bull_moose"):
+        out.append("As Bull Moose Teddy: woods and Breathtaking tiles are never offered as the city tile (settling would clear "
+                   "or use them up), and each Breathtaking tile next to mountains or woods nearby adds to the score.")
+    return "\n".join(out)
+
+
+def _plain(t: str) -> str:
+    """TECH_APPRENTICESHIP → Apprenticeship, YIELD_SCIENCE → science."""
+    for pre in ("TECH_", "CIVIC_", "YIELD_", "RESOURCE_", "IMPROVEMENT_", "FEATURE_", "DISTRICT_", "TERRAIN_", "UNIT_", "BUILDING_"):
+        if t.startswith(pre):
+            word = t[len(pre):].replace("_", " ")
+            return word.lower() if pre == "YIELD_" else word.title()
+    return t
+
+
+def _removed(tile: list[str]) -> str:
+    """What placing a district on the tile clears (a river stays)."""
+    return ", ".join(_plain(t) for t in tile if t != "RIVER")
+
+
+def _tile(row: dict[str, Any]) -> str:
+    tile = row.get("tile", [])
+    extra = _removed(tile)
+    out = f"tile {row['tile_yields']} food/prod/gold" + (f" ({extra}, removed)" if extra else "")
+    return out + (" · on a river" if "RIVER" in tile else "")
+
+
+def district_plan(plan: dict[str, Any], which: str = "all") -> str:
+    cities = {int(k): v for k, v in plan["cities"].items()}
+    est = "estimate: not unlocked yet, so tiles and adjacency follow the game's rule tables, not its placement screen"
+    out: list[str] = []
+
+    def lock(fam: str, label: str) -> str:
+        if plan["unlocked"].get(fam, True):
+            return f"{label} (exact: the game's own legal tiles and adjacency)"
+        return f"{label} (needs {_plain(plan['prereq'].get(fam, ''))}; {est})"
+
+    if which in ("all", "industrial", "aqueduct"):
+        out.append(lock("iz", "Industrial Zone + Aqueduct"))
+        for cid, c in cities.items():
+            tags = [t for t in ("capital" if c["capital"] else "", f"{c['production']:.0f} production",
+                                "fresh water" if c["fresh_water"] else "no fresh water") if t]
+            out.append(f"{c['name']} ({', '.join(tags)}):")
+            if c["industrial"]:
+                ex = c["industrial"]
+                out.append(f"  has an Industrial Zone at ({ex['x']},{ex['y']})")
+            iz = [r for r in plan["industrial"] if r["city_id"] == cid]
+            for i, r in enumerate(iz, 1):
+                total = r["adjacency"] + r["aqueduct_bonus"]
+                line = f"  {i}. Industrial Zone ({r['x']},{r['y']}): +{r['adjacency']} production adjacency"
+                if r["aqueduct"]:
+                    ax, ay = r["aqueduct"]
+                    line += f", +{r['aqueduct_bonus']} more with an Aqueduct at ({ax},{ay})"
+                    if _removed(r.get("aqueduct_tile", [])):
+                        line += f" (on {_removed(r['aqueduct_tile'])}, removed)"
+                    line += f" → +{total}"
+                line += f" · Factory/Power Plant reach {r['reach']} cit{'y' if r['reach'] == 1 else 'ies'}"
+                if r["reach_cities"]:
+                    line += f" ({', '.join(r['reach_cities'])})"
+                out.append(line + f" · {_tile(r)}")
+            if c["aqueduct"]:
+                ex = c["aqueduct"]
+                out.append(f"  has an Aqueduct at ({ex['x']},{ex['y']})")
+            elif which != "industrial":
+                aq = [r for r in plan["aqueduct"] if r["city_id"] == cid]
+                for r in aq[:1 if which == "all" else None]:
+                    why = (f"gives the Industrial Zone +{r['gives_industrial']}" if r["gives_industrial"]
+                           else f"leaves {r['industrial_spots']} Industrial Zone spot(s) beside it")
+                    tag = f" · estimate: needs {_plain(plan['prereq'].get('aq', ''))}" if r["tiles_source"] == "estimate" else ""
+                    out.append(f"  Aqueduct ({r['x']},{r['y']}): {why} · {_tile(r)}{tag}")
+                if aq:
+                    out.append("  " + ("Housing: already on fresh water, so the Aqueduct is the smaller housing boost."
+                                       if c["fresh_water"] else "Housing: no fresh water, so the Aqueduct is this city's big housing boost."))
+            if ("industrial", cid) in plan["none"] and not c["industrial"]:
+                out.append("  no legal Industrial Zone tile in this city's borders right now")
+            if ("aqueduct", cid) in plan["none"] and not c["aqueduct"]:
+                out.append("  no legal Aqueduct tile (needs a river, lake, oasis or mountain next to the city centre)")
+        if plan.get("reach"):
+            out.append(f"Factories and Power Plants give their production to every city centre within {plan['reach']} tiles; "
+                       "the same building doesn't stack, so spread Industrial Zones to cover different cities.")
+
+    if which in ("all", "government"):
+        if out:
+            out.append("")
+        if plan.get("government_at"):
+            g = plan["government_at"]
+            out.append(f"Government Plaza: already built in {g['city']} at ({g['x']},{g['y']}); you can only have one.")
+        else:
+            out.append(lock("gov", "Government Plaza (one per civilization; +1 to each adjacent district)"))
+            for i, r in enumerate(plan["government"], 1):
+                c = cities.get(int(r["city_id"]), {"name": "?"})
+                boosts = ", ".join(f"+{v} {_plain(y)} ({_plain(d)})" for d, y, v in r["boosts"])
+                line = f"{i}. {c['name']} ({r['x']},{r['y']}): " + (f"{boosts} → +{r['gain']} now" if boosts else "no districts beside it yet")
+                line += f" · {r['free_neighbours']} open tile(s) beside it for future districts · {_tile(r)}"
+                out.append(line)
+            if not plan["government"]:
+                out.append("No legal tile found in any city.")
+    return "\n".join(out) if out else "Nothing to plan."
+
+
+def district_sites(res: dict[str, Any]) -> str:
+    name = _plain(res["district"])
+    yld = _plain(res["yield"]) if res.get("yield") else "adjacency"
+    if res["unlocked"]:
+        out = [f"{name} ({yld} adjacency; exact: the game's own legal tiles and adjacency)"]
+    else:
+        out = [f"{name} ({yld} adjacency; needs {_plain(res['prereq'])}; estimate: tiles and adjacency follow "
+               "the game's rule tables until it's unlocked)"]
+    has = {h["city_id"]: h for h in res["has"]}
+    for cid, city in {int(k): v for k, v in res["cities"].items()}.items():
+        if cid in has:
+            out.append(f"{city}: has one at ({has[cid]['x']},{has[cid]['y']})")
+            continue
+        rows = [r for r in res["sites"] if r["city_id"] == cid]
+        if not rows:
+            if cid in res["none"]:
+                out.append(f"{city}: no legal tile in its borders right now")
+            continue
+        out.append(f"{city}:")
+        for i, r in enumerate(rows, 1):
+            line = f"  {i}. ({r['x']},{r['y']}): +{r['adjacency']} {yld}"
+            if r["partner"]:
+                px, py = r["partner_at"]
+                partner = _plain(r["partner"])
+                article = "an" if partner[:1].upper() in "AEIOU" else "a"
+                line += (f", +{r['partner_bonus']} more with {article} {partner} at ({px},{py})"
+                         f" → +{r['adjacency'] + r['partner_bonus']}")
+            out.append(line + f" · {_tile(r)}")
+    out.append("Partner districts come from the same rule tables: a district that boosts this one, "
+               "not built in that city yet, with a legal tile right next to the pick.")
+    return "\n".join(out)
+
+
+# ---------------------------------------------------------------------------
+# Wiki, leader guides and leader-specific planners
+# ---------------------------------------------------------------------------
+
+
+def civ_wiki(e: dict[str, Any]) -> str:
+    out = [f"{e['leader']} ({e['civ']}) · {e['leader_type']}"]
+    if e.get("cached_on"):
+        out[0] += f" · from Vizier's cache ({e['cached_on']}); the game wasn't reachable"
+    if len(e.get("matches", [])) > 1:
+        others = ", ".join(f"{m['leader']} ({m['civ']})" for m in e["matches"][1:6])
+        out.append(f"Also matching: {others}. Ask for one of those by name for its entry.")
+    for scope in ("leader", "civ"):
+        for t in [t for t in e["traits"] if t["scope"] == scope]:
+            out.append(f"{'Leader' if scope == 'leader' else 'Civilization'} ability: {t['name']}: {t['description']}")
+    for u in e["units"]:
+        stats = f"{u['combat']} strength" + (f", {u['ranged']} ranged" if u["ranged"] else "") + f", {u['moves']} moves, {u['cost']} production"
+        rep = f", replaces {_plain(u['replaces'])}" if u["replaces"] else ""
+        out.append(f"Unique unit: {u['name']} ({stats}; {_plain(u['unlock'])}{rep}): {u['description']}")
+    for kind, rows in (("building", e["buildings"]), ("district", e["districts"])):
+        for b in rows:
+            rep = f", replaces {_plain(b['replaces'])}" if b["replaces"] else ""
+            out.append(f"Unique {kind}: {b['name']} ({b['cost']} production; {_plain(b['unlock'])}{rep}): {b['description']}")
+    for i in e["improvements"]:
+        out.append(f"Unique improvement: {i['name']} ({_plain(i['unlock'])}): {i['description']}")
+    if e["start_bias"]:
+        bias = ", ".join(f"{_plain(b['type'])} (tier {b['tier']})" for b in e["start_bias"])
+        out.append(f"Start bias: {bias} (tier 1 is placed first)")
+    for a in e["agendas"]:
+        out.append(f"AI agenda: {a['name']}: {a['description']}")
+    out.append("From the game's own rules and text, so mods and patches are reflected.")
+    return "\n".join(out)
+
+
+_STATUS_MARK = {"done": "✓", "overdue": "!", "next": "→", "later": "·"}
+
+
+def leader_guide(civ: dict[str, Any], leader_type: str, wiki: dict[str, Any] | None,
+                 snap: EmpireSnapshot | None, goal: Goal | None, brief: bool = False) -> str:
+    from vizier import playbooks as pb
+
+    ld = civ["leaders"][leader_type]
+    yours = snap is not None and snap.leader_type == leader_type
+    out = [f"{ld['persona']} ({civ['name']}): {ld['tagline']}"]
+    skew = sorted(ld["victory_skew"].items(), key=lambda kv: -kv[1])
+    out.append("Victory lean (out of 10): " + " · ".join(f"{k} {v}" for k, v in skew))
+    if yours and goal:
+        fit = ld["victory_skew"].get(goal.victory)
+        out.append(f"Your goal: {goal.victory}" + (f" ({fit}/10 for this leader)" if fit else ""))
+
+    if not brief:
+        out.append("")
+        out.append("Abilities (checked against the game's rules):")
+        if wiki and wiki.get("traits"):
+            for t in wiki["traits"]:
+                out.append(f"- {t['name']}: {t['description']}")
+            for u in wiki.get("units", []):
+                out.append(f"- {u['name']}: {u['combat']} strength, {u['moves']} moves, {u['cost']} production ({_plain(u['unlock'])})")
+            for b in wiki.get("buildings", []):
+                out.append(f"- {b['name']}: {b['cost']} production ({_plain(b['unlock'])})")
+        else:
+            out += [f"- {a}" for a in ld["ability"]]
+        out += [f"- {n}" for n in civ.get("civ_notes", [])[:2]]
+        out.append("")
+        out.append("How to play:")
+        out += [f"- {c}" for c in ld["core_loop"]]
+
+    if snap is not None and yours:
+        era = pb.ERAS[snap.era_index].replace("ERA_", "").title() if 0 <= snap.era_index < len(pb.ERAS) else "?"
+        out.append("")
+        out.append(f"Now ({era} era, turn {snap.turn}):")
+        ph = pb.phase(ld, snap.era_index)
+        if ph:
+            out += [f"- {g}" for g in ph["goals"]]
+        ms = pb.milestones(ld, snap)
+        shown = [m for m in ms if m["status"] in ("done", "overdue", "next")]
+        if shown:
+            out.append("Checklist:")
+            for m in sorted(shown, key=lambda m: ("overdue", "next", "done").index(m["status"])):
+                tag = {"overdue": "overdue", "next": "next era", "done": "done"}[m["status"]]
+                opt = " (optional)" if m.get("optional") else ""
+                out.append(f"  {_STATUS_MARK[m['status']]} {m['text']}{opt} · {tag}")
+        later = sum(m["status"] == "later" for m in ms)
+        if later:
+            out.append(f"  {later} more for later eras")
+    elif snap is not None:
+        out.append("")
+        out.append(f"(You're playing {snap.leader} in this game, so the live checklist is off; this is the general guide.)")
+    if not brief:
+        out.append("")
+        g = ld["government"]
+        out.append(f"Governments: {g['tier1']} → {g['tier2']} → {g['tier3']} → {g['tier4']}")
+        out.append(f"Pantheon: {ld['pantheon']}" + (f" · Beliefs: {', '.join(ld['beliefs'])}" if ld["beliefs"] else ""))
+        out.append("Wonders: " + ", ".join(ld["wonders"]))
+        out.append("Policies: " + "; ".join(ld["policies"]))
+        out.append("Dedications: " + "; ".join(ld["dedications"]))
+        out.append("City-states: " + "; ".join(ld["city_states"]))
+        out.append("Great People: " + "; ".join(ld["great_people"]))
+    out.append("Avoid: " + " ".join(ld["avoid"]))
+    out.append("Vizier tools for this leader: " + ", ".join(ld["tools"]))
+    src = civ["source"]
+    out.append(f"Strategy paraphrased from {src['title']} by {src['author']} ({src['where']}); ability numbers from the game's rules.")
+    return "\n".join(out)
+
+
+def leader_counter(civ: dict[str, Any], leader_type: str) -> str:
+    ld = civ["leaders"][leader_type]
+    return f"Playing against {ld['persona']}:\n" + "\n".join(f"- {c}" for c in ld["counter"])
+
+
+def appeal_tiles(rep: dict[str, Any], limit: int = 12) -> str:
+    out = []
+    if rep["bull_moose"]:
+        out.append("Bull Moose tiles: Breathtaking (appeal 4+) next to a mountain or natural wonder = +2 science; "
+                   "next to woods or a world wonder = +2 culture.")
+    else:
+        out.append("You're not playing Bull Moose Teddy, so these tiles get no science/culture bonus; their appeal still "
+                   "matters for National Parks, Neighbourhood housing and Beach Resorts.")
+    for c in rep["cities"].values():
+        line = f"{c['name']}: {c['active']} tile(s) earning it now"
+        if c["active_unworked"]:
+            line += f" ({c['active_unworked']} not worked: assign citizens there)"
+        line += f", {c['near']} within reach"
+        out.append(line)
+    near = [t for t in rep["tiles"] if t["status"] == "near"][:limit]
+    if near:
+        out.append("Closest to Breathtaking:")
+        for t in near:
+            out.append(f"- ({t['x']},{t['y']}) appeal {t['appeal']}, needs +{t['gap']} for {' and '.join(t['bonus'])}: "
+                       + "; or ".join(t["fixes"][:3]))
+    active = [t for t in rep["tiles"] if t["status"] == "active"]
+    if active:
+        out.append("Earning it now: " + ", ".join(f"({t['x']},{t['y']}) {'/'.join(t['bonus'])}" for t in active[:limit])
+                   + (" …" if len(active) > limit else ""))
+        out.append("Keep mines, quarries, Industrial Zones, Encampments and Aerodromes away from these: each costs neighbours 1 appeal.")
+    if not near and not active:
+        out.append("No tiles next to mountains, natural wonders, woods or wonders in your borders yet.")
+    return "\n".join(out)
+
+
+def city_state_plan(plan: dict[str, Any]) -> str:
+    out = []
+    if plan["rough_rider"]:
+        out.append("Rough Rider Teddy: every envoy in a city-state you trade with gives one extra. Trade route first, then envoys.")
+    out.append(f"Envoys to give: {plan['envoys_to_give']} · free trade route slots: {plan['free_trade_routes']}")
+    if not plan["city_states"]:
+        return "\n".join(out + ["No city-states met yet: explore to meet them."])
+    for cs in plan["city_states"]:
+        bits = [cs["type"] or "?", f"{cs['envoys']} envoy(s)"]
+        if cs["suzerain"] and cs["suzerain"] != "you":
+            bits.append(f"suzerain: {cs['suzerain']}")
+        if cs["routes"]:
+            bits.append(f"{cs['routes']} route(s)")
+        if cs["distance"] >= 0:
+            bits.append(f"{cs['distance']} tiles away")
+        out.append(f"- {cs['name']} ({', '.join(bits)}): {cs['action']}")
+    out.append("Envoy bonuses kick in at 1, 3 and 6; the suzerain is whoever has the most (3 or more).")
     return "\n".join(out)

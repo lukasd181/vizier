@@ -25,7 +25,7 @@ from vizier.models import (
 )
 from vizier.rules import Review, review
 from vizier.rules.base import RuleContext, per_turn_rate, turns_to_reach
-from vizier.sources.base import StateSource, UIWriter
+from vizier.sources.base import SourceUnavailable, StateSource, UIWriter
 from vizier.sources.lua_queries import TILE_SCOPES
 from vizier.store import Store, game_key
 
@@ -221,6 +221,38 @@ class Mentor:
 
     async def settle_spots(self, limit: int = 5) -> tuple[list[dict[str, Any]], int]:
         return await self.source.settle_spots(max(1, min(limit, 10)))
+
+    async def district_plan(self, limit: int = 3) -> dict[str, Any]:
+        return await self.source.district_plan(max(1, min(limit, 5)))
+
+    async def district_sites(self, district: str, limit: int = 3) -> dict[str, Any]:
+        return await self.source.district_sites(district, max(1, min(limit, 5)))
+
+    async def civ_wiki(self, query: str = "") -> dict[str, Any]:
+        """A leader's uniques: live from the game (and cached), or from the
+        cache when the game isn't reachable."""
+        from vizier import playbooks
+
+        found = playbooks.find(query)
+        key = found[1] if found and found[1] else query
+        try:
+            entry = await self.source.civ_wiki(key)
+        except (ConnectionError, OSError, SourceUnavailable) as e:
+            cached = self.store.find_wiki(key or (self.last_snapshot.leader_type if self.last_snapshot else ""))
+            if cached is None:
+                raise SourceUnavailable(
+                    f"Can't read the wiki from the game ({e}) and nothing is cached for '{query or 'your leader'}' yet. "
+                    "Open Civ 6 with a game loaded once and Vizier will remember it."
+                ) from None
+            return cached
+        self.store.save_wiki(entry)
+        return entry
+
+    async def appeal_map(self, city_id: int | None = None) -> dict[str, Any]:
+        return await self.source.appeal_map(city_id)
+
+    async def city_states(self) -> dict[str, Any]:
+        return await self.source.city_states()
 
     async def highlight(
         self,

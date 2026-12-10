@@ -35,6 +35,7 @@ ALL_BUILDERS = {
     "tiles_resource": lambda: q.build_tiles_query("revealed", resource="RESOURCE_SILK"),
     "needs": lambda: q.build_city_needs_query(65536),
     "park": q.build_park_sites_query,
+    "districts": lambda: q.build_district_plan_query(3),
 }
 
 
@@ -87,7 +88,8 @@ def test_tiles_fog_at_source():
     by = {(r["x"], r["y"]): r for r in rows}
     assert (5, 5) not in by  # unrevealed
     fort = by[(4, 0)]  # revealed, not visible
-    assert (fort["improvement"], fort["district"], fort["feature"], fort["owner"]) == ("", "", "", "")
+    assert (fort["improvement"], fort["district"], fort["owner"]) == ("", "", "")
+    assert fort["feature"] == "FEATURE_FOREST"  # woods show on revealed tiles, as in the game's tooltip
     assert by[(2, 1)]["resource"] == ""  # niter needs a tech
     assert by[(1, 0)]["resource"] == "RESOURCE_SILK"
     worked = by[(0, 1)]
@@ -249,18 +251,209 @@ def _run_with_mode(lua_source: str, mode_lua: str) -> list[str]:
     return [out[i] for i in range(1, len(out) + 1)]
 
 
-@pytest.mark.parametrize(
-    "mode_lua, blocked",
-    [
-        ("", False),  # single player: no multiplayer flag set
-        ("GameConfiguration.IsAnyMultiplayer = function() return true end", True),
-        ("GameConfiguration.IsHotseat = function() return true end", True),  # not covered by IsAnyMultiplayer
-        ("GameConfiguration.IsPlayByCloud = function() return true end", True),
-    ],
+NO_SILK = "Map.GetPlot(1, 0).res = nil"  # frees the river tile next to the city centre
+
+
+def _plan(mode: str = "") -> dict:
+    return q.parse_district_plan(_run_with_mode(q.build_district_plan_query(3), mode))
+
+
+def test_district_plan_pairs_industrial_zone_with_aqueduct():
+    plan = _plan(NO_SILK)
+    assert plan["unlocked"] == {"iz": True, "aq": False, "gov": True} and plan["reach"] == 6
+    best, second = plan["industrial"]
+    # (2,1): +1 from the engine now, +2 from an Aqueduct at (1,0) beats (0,1)'s +2 with no Aqueduct spot
+    assert (best["x"], best["y"], best["adjacency"], best["aqueduct"], best["aqueduct_bonus"]) == (2, 1, 1, (1, 0), 2)
+    assert best["adjacency_source"] == best["tiles_source"] == "engine"
+    assert (second["x"], second["y"], second["aqueduct"]) == (0, 1, None)
+    assert best["reach_cities"] == ["Kyoto"]
+    # The Aqueduct isn't unlocked: its tile comes from the placement rules (river next to the city centre)
+    (aq,) = plan["aqueduct"]
+    assert (aq["x"], aq["y"], aq["tiles_source"], aq["industrial_spots"]) == (1, 0, "estimate", 1)
+
+
+def test_district_plan_never_offers_a_luxury_tile():
+    # With Silk on the river tile there's nowhere legal for the Aqueduct, so no pair either
+    plan = _plan()
+    assert plan["aqueduct"] == [] and ("aqueduct", 65536) in plan["none"]
+    assert all(r["aqueduct"] is None for r in plan["industrial"])
+
+
+def test_district_plan_government_plaza_boosts_neighbours():
+    plan = _plan(NO_SILK)
+    top = plan["government"][0]
+    # every legal tile touches the Campus at (1,1); (1,0) leaves the most room for more districts
+    assert (top["x"], top["y"], top["gain"], top["boosts"]) == (1, 0, 1, [("DISTRICT_CAMPUS", "YIELD_SCIENCE", "1")])
+    assert top["free_neighbours"] >= max(r["free_neighbours"] for r in plan["government"][1:])
+    assert plan["government_at"] is None
+
+
+def test_district_plan_text_marks_estimates():
+    from vizier import narrate as nr
+
+    text = nr.district_plan(_plan(NO_SILK))
+    assert "Industrial Zone + Aqueduct (exact" in text
+    assert "1. Industrial Zone (2,1): +1 production adjacency, +2 more with an Aqueduct at (1,0) → +3" in text
+    assert "Aqueduct (1,0)" in text and "estimate: needs Military Engineering" in text
+    assert "1. Kyoto (1,0): +1 science (Campus) → +1 now" in text
+    assert "no legal Aqueduct tile" in nr.district_plan(_plan())
+
+
+# (2,0) becomes one of Kyoto's tiles, so an Entertainment Complex can sit beside (2,1)
+WITH_2_0 = ("Map.GetPlot(2, 0).owner = 0 "
+            "Map.GetCityPlots = function() return { GetPurchasedPlots = function() return { 0, 1, 2, 6, 8 } end } end")
+
+
+def test_district_sites_theater_counts_wonders_and_suggests_partner():
+    res = q.parse_district_sites(_run_with_mode(q.build_district_sites_query("DISTRICT_THEATER", 3), WITH_2_0))
+    assert (res["yield"], res["unlocked"], res["prereq"]) == ("YIELD_CULTURE", False, "TECH_MILITARY_ENGINEERING")
+    best = res["sites"][0]
+    # (2,1) and (2,0) both touch the wonder at (3,1) (+2) and each other, so either
+    # leads with the other as its Entertainment Complex (+2 more)
+    assert (best["x"], best["y"]) in {(2, 1), (2, 0)}
+    assert (best["adjacency"], best["adjacency_source"]) == (2, "estimate")
+    assert (best["partner"], best["partner_bonus"]) == ("DISTRICT_ENTERTAINMENT_COMPLEX", 2)
+    assert best["partner_at"] in {(2, 0), (2, 1)} and best["partner_at"] != (best["x"], best["y"])
+    # (0,1) only touches the Campus and the centre: +1 per 2 districts, no wonder
+    other = next(r for r in res["sites"] if (r["x"], r["y"]) == (0, 1))
+    assert other["adjacency"] == 1
+    # the Silk tile is never a district site
+    assert all((r["x"], r["y"]) != (1, 0) for r in res["sites"])
+
+
+def test_district_sites_encampment_avoids_city_centre():
+    res = q.parse_district_sites(execute(q.build_district_sites_query("DISTRICT_ENCAMPMENT", 3)))
+    tiles = {(r["x"], r["y"]) for r in res["sites"]}
+    assert (0, 1) not in tiles  # next to Kyoto's centre at (0,0)
+    assert (2, 1) in tiles
+
+
+def test_district_sites_reports_existing_and_unknown():
+    res = q.parse_district_sites(execute(q.build_district_sites_query("DISTRICT_CAMPUS", 3)))
+    assert res["has"] and res["has"][0]["city_id"] == 65536
+    with pytest.raises(ValueError, match="Unknown district"):
+        q.parse_district_sites(execute(q.build_district_sites_query("DISTRICT_NOPE", 3)))
+
+
+def test_district_sites_text():
+    from vizier import narrate as nr
+
+    res = q.parse_district_sites(_run_with_mode(q.build_district_sites_query("DISTRICT_THEATER", 3), WITH_2_0))
+    text = nr.district_sites(res)
+    assert text.startswith("Theater (culture adjacency; needs Military Engineering; estimate")
+    assert ": +2 culture, +2 more with an Entertainment Complex at (2," in text and "→ +4" in text
+
+
+# --- Wiki, appeal and city-states ------------------------------------------------
+
+
+def test_empire_query_reports_leader_type_and_era():
+    emp = q.parse_empire(execute(q.build_empire_query()))
+    ov = emp["overview"]
+    assert (ov["leader_type"], ov["civ_type"], ov["era_index"]) == ("LEADER_T_ROOSEVELT", "CIVILIZATION_AMERICA", 0)
+
+
+def test_wiki_for_your_leader_reads_the_ruleset():
+    w = q.parse_civ_wiki(execute(q.build_civ_wiki_query("")))
+    assert (w["leader_type"], w["civ"]) == ("LEADER_T_ROOSEVELT", "America")
+    traits = {(t["scope"], t["name"]) for t in w["traits"]}
+    assert ("leader", "Antiquities and Parks") in traits and ("civ", "Founding Fathers") in traits
+    assert all(t["name"] for t in w["traits"])  # AI-only traits without text are skipped
+    assert not any("LOC_" in t["name"] + t["description"] for t in w["traits"])  # untranslated keys too
+    (film,) = w["buildings"]
+    assert (film["name"], film["cost"], film["replaces"]) == ("Film Studio", 440, "BUILDING_BROADCAST_CENTER")
+    assert w["units"] == []  # the Rough Rider belongs to the other persona
+    assert w["start_bias"] == [{"type": "TERRAIN_GRASS_MOUNTAIN", "tier": 3}]
+    assert w["agendas"][0]["name"] == "The Bull Moose"
+
+
+def test_wiki_search_finds_the_other_persona():
+    w = q.parse_civ_wiki(execute(q.build_civ_wiki_query("rough rider")))
+    assert w["leader_type"] == "LEADER_T_ROOSEVELT_ROUGHRIDER"
+    (rr,) = w["units"]
+    assert (rr["name"], rr["combat"], rr["moves"], rr["cost"], rr["replaces"]) == ("Rough Rider", 67, 5, 385, "UNIT_CUIRASSIER")
+    with pytest.raises(ValueError, match="No leader or civilization matches"):
+        q.parse_civ_wiki(execute(q.build_civ_wiki_query("atlantis")))
+
+
+APPEAL_SETUP = (
+    "Map.GetPlot(2, 2).mountain = true "                                   # science source next to (2,1)
+    "Map.GetPlot(2, 1).appeal = 4 "                                        # Breathtaking, next to the wonder at (3,1)
+    "Map.GetPlot(0, 1).appeal = 3 "                                        # Charming, next to woods
+    "Map.GetPlot(0, 2).feature = GameInfo.Features['FEATURE_FOREST'].Index "
+    "Map.GetPlot(1, 2).imp = GameInfo.Improvements['IMPROVEMENT_MINE'].Index "
 )
-def test_single_player_guard(mode_lua, blocked):
-    lines = _run_with_mode(q.LUA_SINGLE_PLAYER_GUARD + q.build_mentor_state_query([]), mode_lua)
-    if blocked:
-        assert lines == ["ERR:MULTIPLAYER", "---END---"]  # nothing else read
-    else:
-        assert any(l.startswith("CITY|") for l in lines)
+
+
+def test_appeal_query_and_bull_moose_report():
+    from vizier.leaders import appeal_report
+    from vizier.models import EmpireSnapshot
+
+    data = q.parse_appeal(_run_with_mode(q.build_appeal_query(), APPEAL_SETUP))
+    assert find_leaks("\n".join(map(str, data["tiles"])), HIDDEN_MARKERS) == []
+    snap = EmpireSnapshot(turn=1, civ="America", leader="Teddy", leader_type="LEADER_T_ROOSEVELT")
+    rep = appeal_report(data, snap)
+    by = {(t["x"], t["y"]): t for t in rep["tiles"]}
+    assert rep["bull_moose"]
+    # (2,1): appeal 4 beside a mountain and a wonder: both bonuses now
+    assert by[(2, 1)]["status"] == "active" and by[(2, 1)]["bonus"] == ["science", "culture"]
+    # (0,1): appeal 3 beside woods; the mine at (1,2) is the fix
+    near = by[(0, 1)]
+    assert (near["status"], near["gap"], near["bonus"]) == ("near", 1, ["culture"])
+    assert near["fixes"][0] == "remove the Mine at (1,2) (+1)"
+    assert "after Conservation" in near["fixes"][-1]
+    assert rep["cities"][65536]["active"] == 1
+
+
+def test_city_state_plan_for_rough_rider():
+    from vizier.leaders import city_state_plan
+    from vizier.models import EmpireSnapshot
+
+    setup = (
+        "Players[10] = { IsAlive = function() return true end, IsMajor = function() return false end, "
+        "  IsBarbarian = function() return false end, "
+        "  GetInfluence = function() return { CanReceiveInfluence = function() return true end, "
+        "    GetTokensReceived = function() return 2 end, GetSuzerain = function() return -1 end } end, "
+        "  GetCities = function() return { GetCapitalCity = function() return { GetX = function() return 3 end, GetY = function() return 3 end } end } end } "
+        "PlayerConfigurations[10] = { GetCivilizationShortDescription = function() return 'Granada' end, "
+        "  GetLeaderTypeName = function() return 'LEADER_MINOR_CIV_GRANADA' end } "
+        "local d0 = Players[0].GetDiplomacy "
+        "Players[0].GetDiplomacy = function(self) local d = d0(self); d.HasMet = function(_, o) return o == 1 or o == 0 or o == 10 end; return d end "
+        "Players[0].GetInfluence = function() return { GetTokensToGive = function() return 3 end, CanReceiveInfluence = function() return false end } end "
+    )
+    lines = _run_with_mode(q.build_city_states_query(), setup + "for _, c in Players[0]:GetCities():Members() do "
+                           "c.GetTrade = function() return { GetOutgoingRoutes = function() return { { DestinationCityPlayer = 10 } } end } end end")
+    data = q.parse_city_states(lines)
+    assert data["envoys_to_give"] == 3
+    (cs,) = data["city_states"]
+    assert (cs["name"], cs["type"], cs["envoys"], cs["routes"], cs["distance"]) == ("Granada", "Militaristic", 2, 1, 3)
+    plan = city_state_plan(data, EmpireSnapshot(turn=1, civ="America", leader="Teddy",
+                                                leader_type="LEADER_T_ROOSEVELT_ROUGHRIDER", trade_capacity=2, trade_active=1))
+    assert plan["city_states"][0]["action"] == "put envoys here: each one counts double"
+    assert plan["free_trade_routes"] == 1
+
+
+BREATHTAKING_NEAR_42 = "Map.GetPlot(5, 1).appeal = 4 "  # next to the mountain at (5,2), one tile from (4,2)
+WOODS_ON_42 = "Map.GetPlot(4, 2).feature = GameInfo.Features['FEATURE_FOREST'].Index "
+
+
+def test_settle_for_bull_moose_counts_breathtaking_and_never_settles_on_woods():
+    from vizier import narrate as nr
+
+    spots, _ = q.parse_settle(_run_with_mode(q.build_settle_query(limit=3), BREATHTAKING_NEAR_42))
+    best = spots[0]
+    assert (best["x"], best["y"]) == (4, 2) and best["bull_moose"] and best["breathtaking_nearby"] == 1
+    assert "never offered as the city tile" in nr.settle_spots(spots, len(spots))
+    # Woods on the best site: Teddy is never sent to settle on it
+    spots, _ = q.parse_settle(_run_with_mode(q.build_settle_query(limit=3), BREATHTAKING_NEAR_42 + WOODS_ON_42))
+    assert (4, 2) not in {(s["x"], s["y"]) for s in spots}
+
+
+def test_settle_flags_woods_sites_for_other_leaders():
+    from vizier import narrate as nr
+
+    hojo = "PlayerConfigurations[0].GetLeaderTypeName = function() return 'LEADER_HOJO' end "
+    spots, _ = q.parse_settle(_run_with_mode(q.build_settle_query(limit=3), hojo + WOODS_ON_42))
+    best = next(s for s in spots if (s["x"], s["y"]) == (4, 2))
+    assert best["site_feature"] == "FEATURE_FOREST" and not best["bull_moose"]
+    assert "city tile is Forest: settling clears it" in nr.settle_spots(spots, len(spots))

@@ -45,7 +45,7 @@ packages = ["src/vizier"]
 "mod/VizierAlerts" = "vizier/mod/VizierAlerts"
 
 [tool.hatch.build.targets.sdist]
-include = ["src/vizier", "mod", "tests", "docs", "README.md", "CHANGELOG.md", "LICENSE", "NOTICE"]
+include = ["src/vizier", "mod", "tests", "docs", "scripts", "README.md", "SETUP.md", "CHANGELOG.md", "LICENSE", "NOTICE", "Install-Vizier.bat"]
 
 [build-system]
 requires = ["hatchling>=1.27"]

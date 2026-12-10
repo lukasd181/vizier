@@ -1,0 +1,161 @@
+{
+  "civ": "CIVILIZATION_AMERICA",
+  "name": "America",
+  "source": {
+    "title": "Zigzagzigal's Guides - America (GS, all additional content)",
+    "author": "Zigzagzigal",
+    "where": "Steam Community > Civilization VI > Guides",
+    "note": "Strategy summarised and paraphrased from this guide; ability numbers checked against the game's own rules database (DebugGameplay.sqlite)."
+  },
+  "aliases": ["america", "usa", "united states", "american"],
+  "civ_notes": [
+    "Founding Fathers: every diplomatic policy slot becomes a wildcard, and each wildcard slot gives +1 diplomatic favour per turn. Put economic or military cards where others put slow diplomatic ones.",
+    "Potala Palace (diplomatic slot, so a wildcard for you) and Forbidden City (wildcard) are worth more to America than to anyone else.",
+    "Film Studio (replaces the Broadcast Centre) doubles the city's tourism against civs already in the modern era. Build Theater Squares, Amphitheaters and Museums ahead of time so Film Studios go up fast.",
+    "Start bias toward grassland and plains mountains: good for Campuses and for Bull Moose's science.",
+    "If World Ideology comes up in the World Congress, vote for your own government: the extra wildcard pays back favour every turn."
+  ],
+  "leaders": {
+    "LEADER_T_ROOSEVELT": {
+      "persona": "Bull Moose Teddy",
+      "aliases": ["bull moose", "teddy", "roosevelt", "bull moose teddy", "teddy roosevelt"],
+      "tagline": "Appeal empire: breathtaking land feeds science, culture and later huge National Park tourism.",
+      "victory_skew": {"culture": 10, "diplomatic": 8, "science": 8, "religious": 6, "domination": 5},
+      "ability": [
+        "+2 science on Breathtaking tiles (appeal 4+) next to a mountain or natural wonder.",
+        "+2 culture on Breathtaking tiles next to woods or a world wonder.",
+        "Cities with a National Park get +1 appeal on every tile, mountains and natural wonders included."
+      ],
+      "core_loop": [
+        "Settle mountain and woods country, then protect its appeal: keep mines, quarries, Industrial Zones, Encampments and Aerodromes away from it.",
+        "Raise appeal with Holy Sites, Theater Squares, Preserves and Entertainment Complexes, and after Conservation by planting woods.",
+        "Turn faith into Naturalists and National Parks; a park's tourism is the sum of its four tiles' appeal, so every appeal bonus multiplies.",
+        "Late game: Eiffel Tower and Golden Gate Bridge for appeal, Film Studios to double tourism, Beach Resorts on high-appeal coast."
+      ],
+      "phases": [
+        {"era": "ERA_ANCIENT", "goals": ["Scout for mountain and woods regions and settle into them.", "Pantheon: Earth Goddess (faith on Breathtaking tiles) if it's still free.", "Head for Mysticism to unlock the Preserve district."]},
+        {"era": "ERA_CLASSICAL", "goals": ["Government: Autocracy for a couple of big cities, Classical Republic if you have many districts.", "Ancestral Hall: you want many cities for faith and park sites.", "First Holy Sites and Preserves next to (not on) your best appeal land; a Grove adds food, faith and culture to Breathtaking tiles."]},
+        {"era": "ERA_MEDIEVAL", "goals": ["Theater Squares in most cities: you'll need them for Film Studios.", "Gothic Architecture helps you grab Forbidden City and Potala Palace in the renaissance."]},
+        {"era": "ERA_RENAISSANCE", "goals": ["Government: Theocracy (cheaper Naturalists) or Merchant Republic (faster districts).", "Forbidden City (Printing) and Potala Palace (Astronomy): both become wildcards for America."]},
+        {"era": "ERA_INDUSTRIAL", "goals": ["Natural History, then Conservation: Archaeologists, Naturalists, woods planting and Sanctuaries.", "Bank faith for Naturalists (600 faith for the first, +100 each after)."]},
+        {"era": "ERA_MODERN", "goals": ["Steel for the Eiffel Tower: +2 appeal everywhere you control.", "Democracy (four wildcards for America).", "National Parks as fast as faith allows; Beach Resorts and Ski Resorts in park cities."]},
+        {"era": "ERA_ATOMIC", "goals": ["Film Studios in every tourism city once rivals reach the modern era.", "Aim for a golden age to take Wish You Were Here (much stronger National Parks).", "Golden Gate Bridge city: put Alvar Aalto / Charles Correa there."]},
+        {"era": "ERA_INFORMATION", "goals": ["Digital Democracy (eight wildcards for America).", "Rock Bands only once one or two civs are left to win over; before that Naturalists give more."]}
+      ],
+      "milestones": [
+        {"id": "bm_pantheon", "by_era": "ERA_CLASSICAL", "text": "Found a pantheon (Earth Goddess ideal: faith on every Breathtaking tile)", "done_if": {"pantheon": true}},
+        {"id": "bm_mysticism", "by_era": "ERA_CLASSICAL", "text": "Research Mysticism for the Preserve district", "done_if": {"civic": "CIVIC_MYSTICISM"}},
+        {"id": "bm_gov1", "by_era": "ERA_MEDIEVAL", "text": "Tier 1 government: Autocracy or Classical Republic", "done_if": {"government_any": ["GOVERNMENT_AUTOCRACY", "GOVERNMENT_CLASSICAL_REPUBLIC", "GOVERNMENT_THEOCRACY", "GOVERNMENT_MERCHANT_REPUBLIC", "GOVERNMENT_MONARCHY", "GOVERNMENT_DEMOCRACY", "GOVERNMENT_DIGITAL_DEMOCRACY"]}},
+        {"id": "bm_appeal_district", "by_era": "ERA_MEDIEVAL", "text": "First Preserve or Holy Site beside your best appeal land", "done_if": {"any_of": [{"district_count": {"type": "DISTRICT_PRESERVE", "min": 1}}, {"district_count": {"type": "DISTRICT_HOLY_SITE", "min": 1}}]}},
+        {"id": "bm_theaters", "by_era": "ERA_RENAISSANCE", "text": "Theater Squares in at least 2 cities (Film Studios later)", "done_if": {"district_count": {"type": "DISTRICT_THEATER", "min": 2}}},
+        {"id": "bm_wildcard_wonders", "by_era": "ERA_INDUSTRIAL", "text": "Forbidden City or Potala Palace (each is an extra wildcard for America)", "done_if": {"building_any": ["BUILDING_FORBIDDEN_CITY", "BUILDING_POTALA_PALACE"]}, "optional": true},
+        {"id": "bm_natural_history", "by_era": "ERA_INDUSTRIAL", "text": "Natural History: Archaeologists for artifacts", "done_if": {"civic": "CIVIC_NATURAL_HISTORY"}},
+        {"id": "bm_conservation", "by_era": "ERA_MODERN", "text": "Conservation: Naturalists, woods planting, Sanctuaries", "done_if": {"civic": "CIVIC_CONSERVATION"}},
+        {"id": "bm_democracy", "by_era": "ERA_ATOMIC", "text": "Democracy (4 wildcards for America)", "done_if": {"government_any": ["GOVERNMENT_DEMOCRACY", "GOVERNMENT_DIGITAL_DEMOCRACY"]}},
+        {"id": "bm_eiffel", "by_era": "ERA_ATOMIC", "text": "Eiffel Tower: +2 appeal on every tile you control", "done_if": {"building_any": ["BUILDING_EIFFEL_TOWER"]}, "optional": true},
+        {"id": "bm_film", "by_era": "ERA_INFORMATION", "text": "Film Studios in at least 2 tourism cities", "done_if": {"building_count": {"type": "BUILDING_FILM_STUDIO", "min": 2}}}
+      ],
+      "government": {"tier1": "Autocracy or Classical Republic; Ancestral Hall", "tier2": "Theocracy (cheaper Naturalists) or Merchant Republic", "tier3": "Democracy; National History Museum", "tier4": "Digital Democracy"},
+      "policies": ["Land Surveyors (cheap tiles early)", "Scripture and Simultaneum (faith for Naturalists, mostly modern era)", "Public Works (woods planting)", "Skyscrapers (Eiffel Tower)", "Public Transport (Neighbourhood appeal)", "Symphonies (Great Musicians from Film Studios)", "Logistics (Naturalists travel faster)", "Satellite Broadcasts"],
+      "pantheon": "Earth Goddess",
+      "beliefs": ["Divine Inspiration (faith from wonders)", "Warrior Monks (culture bomb onto land a rival took)"],
+      "wonders": ["Eiffel Tower (top priority)", "Golden Gate Bridge", "Cristo Redentor (before Broadway)", "Forbidden City", "Potala Palace", "Jebel Barkal", "Mausoleum at Halicarnassus", "Biosphere"],
+      "dedications": ["Monumentality (golden, classical-renaissance)", "Wish You Were Here (golden, atomic+)", "Disinformation Campaign fallback (dark, information+: favour per Film Studio)"],
+      "city_states": ["Granada (Alcazar: science from appeal)", "Nazca (faith and appeal in desert)"],
+      "great_people": ["Gustave Eiffel (rush his tower)", "Alvar Aalto and Charles Correa (city-wide appeal, best in the Golden Gate Bridge city)"],
+      "avoid": ["Mines, quarries, Industrial Zones, Encampments, Aerodromes and Spaceports next to mountains or woods you want Breathtaking.", "Settling on rainforest/floodplain-heavy land and hoping for appeal: it's very hard to raise there."],
+      "tools": ["find_appeal_tiles", "find_park_sites", "plan_districts (holy site, preserve, theater)", "rank_settle_spots"],
+      "counter": ["Settle mountain and natural-wonder spots before he can.", "Pillage to lower his appeal; take the Eiffel Tower or Golden Gate Bridge city if you can.", "AI agenda: likes civs with high-appeal land, dislikes low-appeal land."]
+    },
+    "LEADER_T_ROOSEVELT_ROUGHRIDER": {
+      "persona": "Rough Rider Teddy",
+      "aliases": ["rough rider", "rough rider teddy", "roughrider"],
+      "tagline": "Home-continent bully or city-state kingmaker: pick diplomacy or domination and lean into it.",
+      "victory_skew": {"diplomatic": 10, "culture": 8, "domination": 8, "religious": 5, "science": 5},
+      "ability": [
+        "Military and religious units get +5 strength when fighting on your capital's continent (city ranged attacks excluded).",
+        "Each envoy you gain in a city-state you have a trade route with gives one extra envoy.",
+        "Rough Rider (replaces Cuirassier, Ballistics): 67 strength, 5 moves, no iron, 2 gold upkeep, +10 strength on hills, culture from kills on your home continent."
+      ],
+      "core_loop": [
+        "Decide early: domination (rush the neighbours on your continent) or diplomacy (trade routes to city-states, double envoys, favour). Doing both weakens each.",
+        "Diplomacy: send Traders to city-states first, then put envoys only where you have a route; suzerainties give favour, and America's wildcards add more.",
+        "Domination: Warriors/Slingers into Swordsmen/Archers with a ram on your continent; later beeline Ballistics for Rough Riders and bring Bombards.",
+        "For a diplomatic win, take cities but not original capitals (each one costs favour every turn)."
+      ],
+      "phases": [
+        {"era": "ERA_ANCIENT", "goals": ["Check the continents lens: who shares your continent?", "Pantheon: God of the Forge if you'll rush early.", "Agoge (Craftsmanship) speeds an early rush."]},
+        {"era": "ERA_CLASSICAL", "goals": ["Foreign Trade: Traders to city-states, each route doubles your envoys there.", "Oligarchy for war (or Classical Republic for a peaceful game); Warlord's Throne for war, Ancestral Hall for diplomacy.", "Charismatic Leader and Diplomatic League for envoys; Colossus for a trade route."]},
+        {"era": "ERA_MEDIEVAL", "goals": ["Divine Right: Monarchy (great for diplomacy) and Chivalry.", "Mercenaries: Professional Army halves Knight-to-Rough Rider upgrades.", "Build Knights to upgrade later."]},
+        {"era": "ERA_RENAISSANCE", "goals": ["Monarchy government; Foreign Ministry for a diplomatic game.", "Potala Palace and Forbidden City: extra wildcards.", "Great Merchants and Generals that grant envoys or trade routes."]},
+        {"era": "ERA_INDUSTRIAL", "goals": ["Ballistics: Rough Riders (72 strength at home, 82 on a hill at home).", "Neighbourhoods at home invite Partisans from enemy spies: free culture for Rough Rider kills."]},
+        {"era": "ERA_MODERN", "goals": ["Democracy (or Fascism first for a war legacy card).", "Their Finest Hour stacks with your home bonus.", "Film Studios if you're adding a culture push."]},
+        {"era": "ERA_INFORMATION", "goals": ["Digital Democracy for diplomacy, Corporate Libertarianism for war.", "Global Coalition upgrades your home defence."]}
+      ],
+      "milestones": [
+        {"id": "rr_foreign_trade", "by_era": "ERA_CLASSICAL", "text": "Foreign Trade: Traders to city-states (every envoy there counts double)", "done_if": {"civic": "CIVIC_FOREIGN_TRADE"}},
+        {"id": "rr_gov1", "by_era": "ERA_MEDIEVAL", "text": "Tier 1 government: Oligarchy for war, Classical Republic for peace", "done_if": {"government_any": ["GOVERNMENT_OLIGARCHY", "GOVERNMENT_CLASSICAL_REPUBLIC", "GOVERNMENT_AUTOCRACY", "GOVERNMENT_MONARCHY", "GOVERNMENT_MERCHANT_REPUBLIC", "GOVERNMENT_THEOCRACY", "GOVERNMENT_DEMOCRACY", "GOVERNMENT_FASCISM"]}},
+        {"id": "rr_mercenaries", "by_era": "ERA_RENAISSANCE", "text": "Mercenaries: Professional Army (half-price upgrades to Rough Riders)", "done_if": {"civic": "CIVIC_MERCENARIES"}},
+        {"id": "rr_divine_right", "by_era": "ERA_RENAISSANCE", "text": "Divine Right: Monarchy and Chivalry", "done_if": {"civic": "CIVIC_DIVINE_RIGHT"}},
+        {"id": "rr_wildcard_wonders", "by_era": "ERA_INDUSTRIAL", "text": "Potala Palace or Forbidden City (extra wildcards)", "done_if": {"building_any": ["BUILDING_FORBIDDEN_CITY", "BUILDING_POTALA_PALACE"]}, "optional": true},
+        {"id": "rr_ballistics", "by_era": "ERA_MODERN", "text": "Ballistics: Rough Riders", "done_if": {"tech": "TECH_BALLISTICS"}},
+        {"id": "rr_gov3", "by_era": "ERA_ATOMIC", "text": "Tier 3 government: Democracy (or Fascism for war)", "done_if": {"government_any": ["GOVERNMENT_DEMOCRACY", "GOVERNMENT_FASCISM", "GOVERNMENT_DIGITAL_DEMOCRACY", "GOVERNMENT_CORPORATE_LIBERTARIANISM"]}}
+      ],
+      "government": {"tier1": "Oligarchy (war) or Classical Republic (peace); Warlord's Throne or Ancestral Hall", "tier2": "Monarchy; Foreign Ministry for diplomacy", "tier3": "Democracy, or Fascism for war", "tier4": "Digital Democracy (diplomacy) or Corporate Libertarianism (war)"},
+      "policies": ["Agoge (early rush)", "Charismatic Leader, Diplomatic League, Gunboat Diplomacy (envoys)", "Trade Confederation, Merchant Confederation, Wisselbanken, Market Economy (city-state trade)", "Professional Army, Chivalry, Lightning Warfare, Levee en Masse (Rough Riders)", "Their Finest Hour (home defence)"],
+      "pantheon": "God of the Forge",
+      "beliefs": ["Religious Unity (converting a city-state you trade with gives two envoys)", "Defender of the Faith", "Religious Community"],
+      "wonders": ["Colossus (trade route)", "Potala Palace", "Forbidden City", "Orszaghaz (more favour per suzerainty)"],
+      "dedications": ["Twilight Valour (dark, classical-renaissance: stronger early rush)", "Reform the Coinage (golden: safe Traders to distant city-states)"],
+      "city_states": ["Akkad (early rush without siege)", "Venice, Samarkand, Bandar Brunei, Hunza, Mogadishu, Kumasi (trade)"],
+      "great_people": ["Envoy Great People: Piero de' Bardi, Jakob Fugger, John Jacob Astor, Raja Todar Mal, Zhou Daguan, Ana Nzinga", "Trade-route Great People: Zhang Qian, Marco Polo, Ibn Fadlan, Zheng He", "Matthew Perry (suzerainty, doubled with a route)", "Napoleon (early Rough Rider army)"],
+      "avoid": ["Sending envoys to city-states you have no trade route with (unless the bonus is vital).", "Taking original capitals in a diplomatic game.", "Starting wars at sea: your +5 only applies on your capital's continent."],
+      "tools": ["plan_city_states", "get_rivals", "war-check"],
+      "counter": ["Fight him at sea or on another continent where his +5 doesn't apply.", "Pillage his trade routes to city-states to stop the double envoys.", "Don't defend on hills against Rough Riders: use rivers or flat forest and skip fortifying; AT Crews after Chemistry.", "AI agenda (Big Stick Policy): hates civs that start wars on his continent, city-states included."]
+    },
+    "LEADER_ABRAHAM_LINCOLN": {
+      "persona": "Abraham Lincoln",
+      "aliases": ["lincoln", "abraham lincoln", "abe"],
+      "tagline": "Industrial Zones print free, stronger infantry: build industry, then march.",
+      "victory_skew": {"domination": 9, "diplomatic": 8, "culture": 7, "science": 6, "religious": 4},
+      "ability": [
+        "Building an Industrial Zone or one of its buildings creates a free melee infantry unit (the best you can train, no strategic resources) with a permanent +5 strength.",
+        "Cities with an Industrial Zone get +3 loyalty and +2 amenities; plantations give -2 loyalty each."
+      ],
+      "core_loop": [
+        "Writing early for Campuses, then beeline Apprenticeship (Mining for its 3-mine eureka).",
+        "Industrial Zones in every city that can build them quickly, next to future Aqueduct or Dam sites.",
+        "Men-at-Arms plus a ram or Siege Tower take cities; Gunpowder turns new zones into Musketmen.",
+        "Pause when Renaissance Walls appear; come back with Infantry from Factories and Power Plants (skip Line Infantry).",
+        "Keep gold up with Commercial Hubs or Harbors: free units still cost upkeep."
+      ],
+      "phases": [
+        {"era": "ERA_ANCIENT", "goals": ["Writing for Campuses; expand to 4+ cities (more cities, more free units)."]},
+        {"era": "ERA_CLASSICAL", "goals": ["Oligarchy (+4 melee infantry strength) and Warlord's Throne.", "Military Tradition for Strategos.", "Path to Apprenticeship: Pottery, Writing, Animal Husbandry, Archery, Currency, Horseback Riding, Mining."]},
+        {"era": "ERA_MEDIEVAL", "goals": ["Industrial Zones and Workshops everywhere; Craftsmen speeds them.", "First wave: boosted Men-at-Arms with a siege unit."]},
+        {"era": "ERA_RENAISSANCE", "goals": ["Gunpowder: zones now give Musketmen.", "Expect Renaissance Walls; rebuild or bring Bombards."]},
+        {"era": "ERA_INDUSTRIAL", "goals": ["Industrialization + Replaceable Parts: Factories and Coal Power Plants each give Infantry.", "Fascism for its legacy card if you're still at war."]},
+        {"era": "ERA_ATOMIC", "goals": ["Flight then Advanced Flight for P-51 Mustangs."]}
+      ],
+      "milestones": [
+        {"id": "al_writing", "by_era": "ERA_CLASSICAL", "text": "Writing for early Campuses", "done_if": {"tech": "TECH_WRITING"}},
+        {"id": "al_oligarchy", "by_era": "ERA_MEDIEVAL", "text": "Oligarchy (+4 melee infantry strength)", "done_if": {"government_any": ["GOVERNMENT_OLIGARCHY", "GOVERNMENT_MONARCHY", "GOVERNMENT_MERCHANT_REPUBLIC", "GOVERNMENT_FASCISM"]}},
+        {"id": "al_apprenticeship", "by_era": "ERA_MEDIEVAL", "text": "Apprenticeship: Industrial Zones (free boosted infantry)", "done_if": {"tech": "TECH_APPRENTICESHIP"}},
+        {"id": "al_izs", "by_era": "ERA_RENAISSANCE", "text": "Industrial Zones in at least 3 cities", "done_if": {"district_count": {"type": "DISTRICT_INDUSTRIAL_ZONE", "min": 3}}},
+        {"id": "al_gunpowder", "by_era": "ERA_RENAISSANCE", "text": "Gunpowder: zones and Workshops give Musketmen", "done_if": {"tech": "TECH_GUNPOWDER"}},
+        {"id": "al_replaceable_parts", "by_era": "ERA_MODERN", "text": "Replaceable Parts: Factories and Power Plants give Infantry", "done_if": {"tech": "TECH_REPLACEABLE_PARTS"}}
+      ],
+      "government": {"tier1": "Oligarchy; Warlord's Throne", "tier2": "Monarchy or Merchant Republic", "tier3": "Fascism", "tier4": "Corporate Libertarianism"},
+      "policies": ["Conscription (upkeep)", "Strategos", "Craftsmen (Industrial Zones)", "Professional Army (upgrades)", "Invention (Great Engineers)", "Five Year Plan (double Industrial Zone adjacency)", "Levee en Masse"],
+      "pantheon": "City Patron Goddess",
+      "beliefs": [],
+      "wonders": ["Terracotta Army", "Mausoleum at Halicarnassus", "Big Ben"],
+      "dedications": ["Twilight Valour (dark, classical-renaissance)", "Robber Barons (dark, industrial-information)"],
+      "city_states": ["Akkad (infantry break walls)", "Mexico City (with Magnus' Vertical Integration)"],
+      "great_people": ["Leonardo da Vinci (culture from Workshops)", "Mimar Sinan", "James Watt", "Nikola Tesla"],
+      "avoid": ["Running out of gold: plan Commercial Hubs or Harbors.", "Detouring for Line Infantry: go straight to Infantry."],
+      "tools": ["plan_districts (industrial)", "war-check"],
+      "counter": ["Hit him before Apprenticeship; he's weakest in the first two eras.", "Knights and Crossbows outmanoeuvre his slow infantry; Renaissance Walls stop the Men-at-Arms wave.", "AI agenda (Preserver of the Union): likes civs with his government, dislikes a different government of the same tier."]
+    }
+  }
+}

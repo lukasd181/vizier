@@ -45,3 +45,28 @@ jobs:
           /tmp/fresh/bin/pip install dist/*.whl
           cd /tmp && /tmp/fresh/bin/vizier --list
           /tmp/fresh/bin/python -c "from vizier.paths import bundled_mod_dir; assert bundled_mod_dir(), 'mod not bundled'"
+
+  windows-installer:
+    name: Windows installer (Install-Vizier.bat path)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: PowerShell syntax check
+        shell: pwsh
+        run: |
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("scripts/install-windows.ps1", [ref]$null, [ref]$errors) | Out-Null
+          if ($errors) { $errors; exit 1 }
+      - name: Run the installer unattended (Windows PowerShell 5.1, as double-clicking the .bat does)
+        shell: cmd
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install-windows.ps1 -Yes -Source .
+      - name: Installed command works
+        shell: pwsh
+        run: |
+          & "$env:LOCALAPPDATA\Vizier\vizier.cmd" --list
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $cfg = Get-Content "$env:APPDATA\Claude\claude_desktop_config.json" | ConvertFrom-Json
+          if (-not $cfg.mcpServers.vizier) { "Claude Desktop entry missing"; exit 1 }

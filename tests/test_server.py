@@ -81,3 +81,11 @@ def test_bad_inputs_return_messages_not_errors(env):
     assert "victory must be one of" in outs[1]
     assert "due_turn must be after" in outs[2]
     assert "scope must be one of" in outs[3]
+
+
+def test_plan_districts_over_mcp(env):
+    outs = run(_calls([("plan_districts", {}), ("plan_districts", {"district": "harbor"}),
+                       ("plan_districts", {"district": "bad name!"})]))
+    assert "no recorded district plan" in outs[0]
+    assert "no recorded sites for DISTRICT_HARBOR" in outs[1]
+    assert "Unknown district" in outs[2]

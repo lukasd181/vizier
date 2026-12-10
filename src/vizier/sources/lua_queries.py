@@ -25,19 +25,6 @@ from __future__ import annotations
 from vizier.tuner import SENTINEL
 
 
-# Prepended to every chunk Vizier sends. In a multiplayer game nothing after it
-# runs, so no game data is read and nothing is drawn. The game's own UI checks
-# "IsAnyMultiplayer() or IsHotseat()", so hotseat is tested separately; network
-# and PlayByCloud are checked too, each guarded in case a build lacks one.
-LUA_SINGLE_PLAYER_GUARD = (
-    "local __vz_mp = false "
-    "for _, __vz_f in ipairs({'IsAnyMultiplayer', 'IsHotseat', 'IsNetworkMultiplayer', 'IsPlayByCloud'}) do "
-    "local __vz_ok, __vz_v = pcall(function() return GameConfiguration[__vz_f]() end) "
-    "if __vz_ok and __vz_v then __vz_mp = true end end "
-    f'if __vz_mp then print("ERR:MULTIPLAYER") print("{SENTINEL}") return end\n'
-)
-
-
 def _lua_str_list(items: list[str]) -> str:
     return "{" + ",".join(f'"{s}"' for s in items) + "}"
 
@@ -556,9 +543,14 @@ for _, idx in ipairs(plots) do
             if row and resVisible(row) then res, resClass = row.ResourceType, (row.ResourceClassType or "") end
         end
         local feature, imp, pill, dist, ownerId, ownerName, cityOf, worked, road, appeal = "", "", "0", "", -1, "", -1, "0", "0", ""
+        -- Woods, appeal and rivers: the game's own tooltip shows these on any
+        -- revealed plot (PlotToolTip.lua checks IsRevealed only), so Vizier does too.
+        local fi = plot:GetFeatureType()
+        if fi >= 0 then feature = GameInfo.Features[fi].FeatureType end
+        pcall(function() appeal = tostring(plot:GetAppeal()) end)
+        local river = "0"
+        pcall(function() if plot:IsRiver() then river = "1" end end)
         if visible then
-            local fi = plot:GetFeatureType()
-            if fi >= 0 then feature = GameInfo.Features[fi].FeatureType end
             local ii = plot:GetImprovementType()
             if ii >= 0 then
                 imp = GameInfo.Improvements[ii].ImprovementType
@@ -579,7 +571,6 @@ for _, idx in ipairs(plots) do
                 pcall(function() if plot:GetWorkerCount() > 0 then worked = "1" end end)
             end
             pcall(function() if plot:GetRouteType() >= 0 then road = "1" end end)
-            pcall(function() appeal = tostring(plot:GetAppeal()) end)
         end
         local keep = true
         if wantRes ~= "" and res ~= wantRes then keep = false end
@@ -587,7 +578,7 @@ for _, idx in ipairs(plots) do
         if keep then
             print("TILE|" .. plot:GetX() .. "|" .. plot:GetY() .. "|" .. (visible and "1" or "0") .. "|" .. terrain
                 .. "|" .. feature .. "|" .. res .. "|" .. resClass .. "|" .. imp .. "|" .. pill .. "|" .. dist
-                .. "|" .. ownerId .. "|" .. ownerName .. "|" .. cityOf .. "|" .. worked .. "|" .. road .. "|" .. appeal)
+                .. "|" .. ownerId .. "|" .. ownerName .. "|" .. cityOf .. "|" .. worked .. "|" .. road .. "|" .. appeal .. "|" .. river)
         end
     end
 end
@@ -624,6 +615,7 @@ def parse_tiles(lines: list[str]) -> list[dict]:
                 "worked": p[14] == "1",
                 "has_road": p[15] == "1",
                 "appeal": int(p[16]) if p[16] not in ("", "nil") else None,
+                "river": len(p) > 17 and p[17] == "1",
             }
         )
     return rows
@@ -1084,11 +1076,17 @@ for i = 0, 62 do
         end)
     end
 end
+-- Leader and civ type tell personas apart (both Teddys are "Teddy Roosevelt")
+local leaderType, civType, eraIdx = "", "", -1
+pcall(function() leaderType = cfg:GetLeaderTypeName() or "" end)
+pcall(function() civType = cfg:GetCivilizationTypeName() or "" end)
+pcall(function() eraIdx = Game.GetEras():GetCurrentEra() end)
 print("OV|" .. Game.GetCurrentGameTurn() .. "|" .. me .. "|" .. clean(Locale.Lookup(cfg:GetCivilizationShortDescription()))
     .. "|" .. clean(Locale.Lookup(cfg:GetLeaderName())) .. "|" .. string.format("%.1f", tr:GetGoldBalance())
     .. "|" .. string.format("%.1f", tr:GetGoldYield() - tr:GetTotalMaintenance())
     .. "|" .. string.format("%.1f", pMe:GetTechs():GetScienceYield()) .. "|" .. string.format("%.1f", cu:GetCultureYield())
-    .. "|" .. string.format("%.1f", pMe:GetReligion():GetFaithBalance()) .. "|" .. (pMe:GetFavor() or 0) .. "|" .. favorPT)
+    .. "|" .. string.format("%.1f", pMe:GetReligion():GetFaithBalance()) .. "|" .. (pMe:GetFavor() or 0) .. "|" .. favorPT
+    .. "|" .. leaderType .. "|" .. civType .. "|" .. eraIdx)
 
 -- Land explored
 local revLand, totalLand = 0, 0
@@ -1281,6 +1279,9 @@ def parse_empire(lines: list[str]) -> dict:
                     "faith": float(p[9]),
                     "favor": int(float(p[10])),
                     "favor_per_turn": int(float(p[11])),
+                    "leader_type": p[12] if len(p) > 12 else "",
+                    "civ_type": p[13] if len(p) > 13 else "",
+                    "era_index": int(p[14]) if len(p) > 14 and p[14].lstrip("-").isdigit() else -1,
                 }
             elif p[0] == "EXPLORE":
                 out["explored"] = (int(p[1]), int(p[2]))
@@ -1485,6 +1486,24 @@ local function featureType(q)
     local fi = q:GetFeatureType()
     return fi >= 0 and GameInfo.Features[fi] and GameInfo.Features[fi].FeatureType or ""
 end
+-- Bull Moose Teddy: Breathtaking tiles next to mountains or woods pay +2.
+-- Settling clears woods and uses up the tile, so those are never the site.
+local bullMoose = false
+pcall(function() bullMoose = PlayerConfigurations[me]:GetLeaderTypeName() == "LEADER_T_ROOSEVELT" end)
+local function appealOf(q)
+    local ok, v = pcall(function() return q:GetAppeal() end)
+    return (ok and v) or 0
+end
+local function nextToMountainOrWoods(q)
+    for dir = 0, 5 do
+        local n = Map.GetAdjacentPlot(q:GetX(), q:GetY(), dir)
+        if n and (n:IsMountain() or featureType(n) == "FEATURE_FOREST") then return true end
+    end
+    return false
+end
+local function spoilsAppeal(p)
+    return featureType(p) == "FEATURE_FOREST" or (appealOf(p) >= 4 and nextToMountainOrWoods(p))
+end
 
 local candidates = {{}}
 for idx = 0, Map.GetPlotCount() - 1 do
@@ -1493,9 +1512,9 @@ for idx = 0, Map.GetPlotCount() - 1 do
         local px, py = plot:GetX(), plot:GetY()
         local near = 99
         for _, a in ipairs(anchors) do near = math.min(near, Map.GetPlotDistance(px, py, a.x, a.y)) end
-        if near >= 3 and near <= MAXD and legal(plot) then
+        if near >= 3 and near <= MAXD and legal(plot) and not (bullMoose and spoilsAppeal(plot)) then
             local food, prod, lux, luxNew, strat, mountains, foreign, unrevealed = 0, 0, 0, 0, 0, 0, 0, 0
-            local reefs, geo, jungle = 0, 0, 0
+            local reefs, geo, jungle, breathtaking = 0, 0, 0, 0
             local luxNames = {{}}
             for dy = -2, 2 do for dx = -2, 2 do
                 local q = Map.GetPlot(px + dx, py + dy)
@@ -1506,6 +1525,9 @@ for idx = 0, Map.GetPlotCount() - 1 do
                             unrevealed = unrevealed + 1
                         else
                             local w = (d == 1) and 2 or 1
+                            if not q:IsMountain() and appealOf(q) >= 4 and nextToMountainOrWoods(q) then
+                                breathtaking = breathtaking + 1
+                            end
                             if not q:IsMountain() then
                                 food = food + w * q:GetYield(0)
                                 prod = prod + w * q:GetYield(1)
@@ -1541,10 +1563,12 @@ for idx = 0, Map.GetPlotCount() - 1 do
             local score = food + prod + (fresh and 12 or 0) + (coast and 4 or 0) + (hills and 4 or 0)
                 + 8 * luxNew + 3 * (lux - luxNew) + 3 * strat + 2 * math.min(mountains + 2 * reefs + 2 * geo + math.floor(jungle / 2), 5)
                 - 3 * foreign - 3 * math.max(0, near - 6) + (recommended[idx] and 5 or 0)
+                + (bullMoose and 4 * breathtaking or 0)
             table.insert(candidates, {{x = px, y = py, score = score, food = food, prod = prod, fresh = fresh, coast = coast,
                 hills = hills, lux = table.concat(luxNames, ";"), luxNew = luxNew, strat = strat, mountains = mountains,
                 campus = mountains + 2 * reefs + 2 * geo + math.floor(jungle / 2), reefs = reefs,
-                foreign = foreign, near = near, rec = recommended[idx] and true or false, unrevealed = unrevealed}})
+                foreign = foreign, near = near, rec = recommended[idx] and true or false, unrevealed = unrevealed,
+                siteFeature = featureType(plot), siteAppeal = appealOf(plot), breathtaking = breathtaking}})
         end
     end
 end
@@ -1563,7 +1587,8 @@ for _, c in ipairs(picked) do
     print("SETTLE|" .. c.x .. "|" .. c.y .. "|" .. c.score .. "|" .. c.food .. "|" .. c.prod .. "|" .. (c.fresh and 1 or 0)
         .. "|" .. (c.coast and 1 or 0) .. "|" .. (c.hills and 1 or 0) .. "|" .. c.lux .. "|" .. c.luxNew .. "|" .. c.strat
         .. "|" .. c.mountains .. "|" .. c.foreign .. "|" .. c.near .. "|" .. (c.rec and 1 or 0) .. "|" .. c.unrevealed
-        .. "|" .. c.campus .. "|" .. c.reefs)
+        .. "|" .. c.campus .. "|" .. c.reefs .. "|" .. c.siteFeature .. "|" .. c.siteAppeal .. "|" .. c.breathtaking
+        .. "|" .. (bullMoose and 1 or 0))
 end
 print("SETTLECOUNT|" .. #candidates)
 print("{SENTINEL}")
@@ -1599,6 +1624,10 @@ def parse_settle(lines: list[str]) -> tuple[list[dict], int]:
                         "unrevealed_nearby": int(p[16]),
                         "campus_adjacency": int(p[17]) if len(p) > 17 else int(p[12]),
                         "adjacent_reefs": int(p[18]) if len(p) > 18 else 0,
+                        "site_feature": p[19] if len(p) > 19 else "",
+                        "site_appeal": int(float(p[20])) if len(p) > 20 and p[20] else 0,
+                        "breathtaking_nearby": int(p[21]) if len(p) > 21 else 0,
+                        "bull_moose": len(p) > 22 and p[22] == "1",
                     }
                 )
             elif p[0] == "SETTLECOUNT":
@@ -1606,6 +1635,994 @@ def parse_settle(lines: list[str]) -> tuple[list[dict], int]:
         except (ValueError, IndexError):
             continue
     return spots, total
+
+
+# ---------------------------------------------------------------------------
+# District planning: Industrial Zone + Aqueduct pairs, Government Plaza
+# ---------------------------------------------------------------------------
+
+
+# Shared by the district queries. Every placement and adjacency rule is read
+# from the loaded ruleset (Districts, District_Adjacencies,
+# Adjacency_YieldChanges, District_RequiredFeatures, District_ValidTerrains,
+# DistrictReplaces), so mods and patches are respected.
+_LUA_DISTRICT_HELPERS = """
+local function yes(v) return v == true or v == 1 end
+local function str(v) return (v ~= nil and v ~= "") and v or nil end
+local function famOf(base)
+    local f = { [base] = true }
+    pcall(function()
+        for row in GameInfo.DistrictReplaces() do
+            if row.ReplacesDistrictType == base then f[row.CivUniqueDistrictType] = true end
+        end
+    end)
+    return f
+end
+
+-- Adjacency rules: district type -> rows
+local rules = {}
+pcall(function()
+    local byId = {}
+    for r in GameInfo.Adjacency_YieldChanges() do byId[r.ID] = r end
+    for da in GameInfo.District_Adjacencies() do
+        local r = byId[da.YieldChangeId]
+        if r then rules[da.DistrictType] = rules[da.DistrictType] or {}; table.insert(rules[da.DistrictType], r) end
+    end
+end)
+-- What a district of type dtype gets from one adjacent district in family fam
+local function bonusFrom(dtype, fam)
+    for _, r in ipairs(rules[dtype] or {}) do
+        if str(r.AdjacentDistrict) and fam[r.AdjacentDistrict] then return r.YieldChange or 0, r.YieldType end
+    end
+    return 0, nil
+end
+-- The yield a district's adjacency is about (Campus: science, Theater: culture...)
+local function mainYield(dtype)
+    local count, best, bestN = {}, nil, 0
+    for _, r in ipairs(rules[dtype] or {}) do
+        count[r.YieldType] = (count[r.YieldType] or 0) + 1
+        if count[r.YieldType] > bestN then best, bestN = r.YieldType, count[r.YieldType] end
+    end
+    return best
+end
+-- Placement restrictions per district type
+local reqFeatures, validTerrains = {}, {}
+pcall(function()
+    for r in GameInfo.District_RequiredFeatures() do
+        reqFeatures[r.DistrictType] = reqFeatures[r.DistrictType] or {}; reqFeatures[r.DistrictType][r.FeatureType] = true
+    end
+end)
+pcall(function()
+    for r in GameInfo.District_ValidTerrains() do
+        validTerrains[r.DistrictType] = validTerrains[r.DistrictType] or {}; validTerrains[r.DistrictType][r.TerrainType] = true
+    end
+end)
+
+local function neighbours(plot)
+    local out = {}
+    for dir = 0, 5 do
+        local q = Map.GetAdjacentPlot(plot:GetX(), plot:GetY(), dir)
+        if q then table.insert(out, q) end
+    end
+    return out
+end
+local function myDistrict(q)
+    if q:GetOwner() ~= me then return nil end
+    local di = q:GetDistrictType()
+    if di == nil or di < 0 then return nil end
+    local row = GameInfo.Districts[di]
+    return row and row.DistrictType or nil
+end
+local function isCityCentre(q)
+    if not vis:IsRevealed(q:GetIndex()) then return false end
+    local di = q:GetDistrictType()
+    local row = di and di >= 0 and GameInfo.Districts[di] or nil
+    return row ~= nil and yes(row.CityCenter)
+end
+local function rowName(tbl, i, key) if i == nil or i < 0 then return "" end local r = tbl[i]; return r and r[key] or "" end
+local function improvementOf(q)
+    if q:GetOwner() ~= me and not vis:IsVisible(q:GetIndex()) then return "" end
+    return rowName(GameInfo.Improvements, q:GetImprovementType(), "ImprovementType")
+end
+local function resourceOf(q)
+    if not vis:IsRevealed(q:GetIndex()) then return nil end
+    local ri = q:GetResourceType()
+    if ri == nil or ri < 0 then return nil end
+    local r = GameInfo.Resources[ri]
+    if r and resVisible(r) then return r end
+    return nil
+end
+local function builtWonder(q)
+    if q:GetOwner() ~= me and not vis:IsVisible(q:GetIndex()) then return false end
+    local ok, w = pcall(function() return q:GetWonderType() end)
+    return ok and w ~= nil and w >= 0
+end
+local function naturalWonder(q)
+    if not vis:IsRevealed(q:GetIndex()) then return false end
+    local fi = q:GetFeatureType()
+    local f = fi and fi >= 0 and GameInfo.Features[fi] or nil
+    return f ~= nil and yes(f.NaturalWonder)
+end
+local function isRiver(q)
+    local ok, v = pcall(function() return q:IsRiver() end)
+    return ok and v == true
+end
+local function freeTile(q, water)
+    if q == nil or q:GetOwner() ~= me or (q:GetDistrictType() or -1) >= 0 or builtWonder(q) or naturalWonder(q) then return false end
+    if water then return q:IsWater() end
+    return not q:IsWater() and not q:IsMountain()
+end
+
+-- Adjacency the district would get on this plot: the engine's number when it
+-- gives one, else the ruleset's rows applied to the revealed neighbours.
+local function estimateAdj(plot, dtype, yieldType)
+    local total = 0
+    for _, r in ipairs(rules[dtype] or {}) do
+        if r.YieldType == yieldType and not yes(r.Self) then
+            local n = 0
+            if yes(r.AdjacentRiver) then
+                if isRiver(plot) then n = 1 end
+            else
+                for _, q in ipairs(neighbours(plot)) do
+                    if vis:IsRevealed(q:GetIndex()) then
+                        local dt = myDistrict(q)
+                        local res = resourceOf(q)
+                        local fi, ti = q:GetFeatureType(), q:GetTerrainType()
+                        if (yes(r.OtherDistrictAdjacent) and dt ~= nil)
+                            or (str(r.AdjacentDistrict) and dt == r.AdjacentDistrict)
+                            or (str(r.AdjacentImprovement) and improvementOf(q) == r.AdjacentImprovement)
+                            or (str(r.AdjacentFeature) and rowName(GameInfo.Features, fi, "FeatureType") == r.AdjacentFeature)
+                            or (str(r.AdjacentTerrain) and rowName(GameInfo.Terrains, ti, "TerrainType") == r.AdjacentTerrain)
+                            or (yes(r.AdjacentWonder) and builtWonder(q))
+                            or (yes(r.AdjacentNaturalWonder) and naturalWonder(q))
+                            or (yes(r.AdjacentSeaResource) and q:IsWater() and res ~= nil)
+                            or (str(r.AdjacentResourceClass) and r.AdjacentResourceClass ~= "NO_RESOURCECLASS" and res and res.ResourceClassType == r.AdjacentResourceClass) then
+                            n = n + 1
+                        end
+                    end
+                end
+            end
+            local need = (r.TilesRequired and r.TilesRequired > 0) and r.TilesRequired or 1
+            total = total + math.floor(n / need) * (r.YieldChange or 0)
+        end
+    end
+    return total
+end
+local function adjacency(plot, pCity, dtype, yieldType)
+    local d, y = GameInfo.Districts[dtype], GameInfo.Yields[yieldType or ""]
+    if d and y then
+        local ok, v = pcall(function() return plot:GetAdjacencyYield(me, pCity:GetID(), d.Index, y.Index) end)
+        if ok and type(v) == "number" then return v, "engine" end
+    end
+    if not yieldType then return 0, "estimate" end
+    return estimateAdj(plot, dtype, yieldType), "estimate"
+end
+
+local function unlocked(base)
+    local d = GameInfo.Districts[base]
+    if not d then return false end
+    if str(d.PrereqTech) then
+        local t = GameInfo.Technologies[d.PrereqTech]
+        if not (t and pMe:GetTechs():HasTech(t.Index)) then return false end
+    end
+    if str(d.PrereqCivic) then
+        local c = GameInfo.Civics[d.PrereqCivic]
+        if not (c and pMe:GetCulture():HasCivic(c.Index)) then return false end
+    end
+    return true
+end
+local function prereqOf(base)
+    local d = GameInfo.Districts[base]
+    return d and (str(d.PrereqTech) or str(d.PrereqCivic)) or ""
+end
+
+local function enginePlots(pCity, dtype)
+    local d = GameInfo.Districts[dtype]
+    if not d then return nil end
+    local ok, res = pcall(function()
+        local t = {}
+        t[CityOperationTypes.PARAM_DISTRICT_TYPE] = d.Hash
+        return CityManager.GetOperationTargets(pCity, CityOperationTypes.BUILD, t)
+    end)
+    if not ok or res == nil or res[CityOperationResults.PLOTS] == nil then return nil end
+    local out = {}
+    for _, idx in ipairs(res[CityOperationResults.PLOTS]) do table.insert(out, Map.GetPlotByIndex(idx)) end
+    if #out == 0 then return nil end
+    return out
+end
+-- Placement rules for a district not unlocked yet, from its Districts row:
+-- Coast + AdjacentToLand (Harbor, Water Park), NoAdjacentCity (Encampment,
+-- Preserve), Aqueduct (next to the centre and a river/lake/oasis/mountain),
+-- required features (Dam: floodplains) and valid terrains (Aerodrome, Spaceport:
+-- flat). No district on a luxury or strategic resource.
+local function estimateValid(q, pCity, base)
+    local d = GameInfo.Districts[base] or {}
+    local coast = yes(d.Coast)
+    if not freeTile(q, coast) then return false end
+    local dist = Map.GetPlotDistance(q:GetX(), q:GetY(), pCity:GetX(), pCity:GetY())
+    if dist < 1 or dist > 3 then return false end
+    local res = resourceOf(q)
+    if res and (res.ResourceClassType == "RESOURCECLASS_LUXURY" or res.ResourceClassType == "RESOURCECLASS_STRATEGIC") then return false end
+    local ns = neighbours(q)
+    if coast and yes(d.AdjacentToLand) then
+        local land = false
+        for _, n in ipairs(ns) do if not n:IsWater() then land = true end end
+        if not land then return false end
+    end
+    if yes(d.NoAdjacentCity) then
+        for _, n in ipairs(ns) do if isCityCentre(n) then return false end end
+    end
+    if reqFeatures[base] and not reqFeatures[base][rowName(GameInfo.Features, q:GetFeatureType(), "FeatureType")] then return false end
+    if validTerrains[base] and not validTerrains[base][rowName(GameInfo.Terrains, q:GetTerrainType(), "TerrainType")] then return false end
+    if yes(d.Aqueduct) then
+        if dist ~= 1 then return false end
+        if isRiver(q) then return true end
+        for _, n in ipairs(ns) do
+            local okL, lake = pcall(function() return n:IsLake() end)
+            if n:IsMountain() or (okL and lake) or rowName(GameInfo.Features, n:GetFeatureType(), "FeatureType") == "FEATURE_OASIS" then return true end
+        end
+        return false
+    end
+    return true
+end
+-- Legal tiles for a district family in this city: the engine's list for
+-- whichever variant this civ builds, else the placement rules when not
+-- unlocked yet. Returns tiles, the district type, and "engine" or "estimate".
+local UNLOCKED_CACHE = {}
+local function candidates(pCity, fam, base)
+    for dt in pairs(fam) do
+        local list = enginePlots(pCity, dt)
+        if list then return list, dt, "engine" end
+    end
+    if UNLOCKED_CACHE[base] == nil then UNLOCKED_CACHE[base] = unlocked(base) end
+    if UNLOCKED_CACHE[base] then return {}, base, "engine" end  -- unlocked, but nothing legal here
+    local out = {}
+    local ok, owned = pcall(function() return Map.GetCityPlots():GetPurchasedPlots(pCity) end)
+    for _, idx in ipairs(ok and owned or {}) do
+        local q = Map.GetPlotByIndex(idx)
+        if estimateValid(q, pCity, base) then table.insert(out, q) end
+    end
+    return out, base, "estimate"
+end
+
+local function tileValue(q)
+    local f, p, g = q:GetYield(0) or 0, q:GetYield(1) or 0, q:GetYield(2) or 0
+    local res = resourceOf(q)
+    return f + p + g + (res and 2 or 0) + (improvementOf(q) ~= "" and 3 or 0), string.format("%d/%d/%d", f, p, g)
+end
+local function tileNote(q)
+    local parts = {}
+    local imp = improvementOf(q)
+    if imp ~= "" then table.insert(parts, imp) end
+    local res = resourceOf(q)
+    if res then table.insert(parts, res.ResourceType) end
+    local ft = rowName(GameInfo.Features, q:GetFeatureType(), "FeatureType")
+    if ft ~= "" then table.insert(parts, ft) end
+    if isRiver(q) then table.insert(parts, "RIVER") end
+    return table.concat(parts, ";")
+end
+local function cityName(c) return clean(Locale.Lookup(c:GetName())) end
+local cities = {}
+for _, c in pMe:GetCities():Members() do table.insert(cities, c) end
+-- The district in family fam a city already has: {t, x, y} or nil
+local function cityHas(c, fam)
+    for _, d in c:GetDistricts():Members() do
+        local row = GameInfo.Districts[d:GetType()]
+        if row and fam[row.DistrictType] then
+            local ok, x, y = pcall(function() return d:GetX(), d:GetY() end)
+            return { t = row.DistrictType, x = ok and x or -1, y = ok and y or -1 }
+        end
+    end
+    return nil
+end
+"""
+
+def build_district_plan_query(limit: int = 3) -> str:
+    """Rank tiles for an Industrial Zone (with its Aqueduct), an Aqueduct, and
+    the Government Plaza, in every city.
+
+    Exact where the game allows it, the same calls its placement screen makes
+    (AdjacencyBonusSupport.lua): legal tiles from CityManager.GetOperationTargets
+    (BUILD, PARAM_DISTRICT_TYPE) and adjacency from plot:GetAdjacencyYield.
+    For a district not unlocked yet, the engine lists no tiles, so legality uses
+    the placement rules (own land within 3 tiles, no district, wonder, mountain
+    or water; an Aqueduct next to the city centre and to a river, lake, oasis or
+    mountain) and adjacency is computed from the loaded ruleset's
+    District_Adjacencies / Adjacency_YieldChanges; those rows are marked
+    "estimate". Bonuses between the planned districts (an Aqueduct's +2 to the
+    Industrial Zone, the Plaza's +1 to each neighbour) come from the same tables.
+    Civ-unique replacements (DistrictReplaces) are handled. Only our own plots.
+    """
+    return (
+        _LUA_PRELUDE
+        + _LUA_DISTRICT_HELPERS
+        + """
+local LIMIT = __LIMIT__
+local FAM = { iz = famOf("DISTRICT_INDUSTRIAL_ZONE"), aq = famOf("DISTRICT_AQUEDUCT"), gov = famOf("DISTRICT_GOVERNMENT") }
+local BASE = { iz = "DISTRICT_INDUSTRIAL_ZONE", aq = "DISTRICT_AQUEDUCT", gov = "DISTRICT_GOVERNMENT" }
+local UNLOCKED = {}
+for fam, base in pairs(BASE) do
+    UNLOCKED[fam] = unlocked(base)
+    print("DPUNLOCK|" .. fam .. "|" .. (UNLOCKED[fam] and 1 or 0) .. "|" .. prereqOf(base))
+end
+
+local REACH = 0
+for b in GameInfo.Buildings() do
+    if str(b.PrereqDistrict) and FAM.iz[b.PrereqDistrict] and (b.RegionalRange or 0) > REACH and b.RegionalRange < 100 then
+        REACH = b.RegionalRange
+    end
+end
+local PROD = GameInfo.Yields["YIELD_PRODUCTION"]
+
+-- What each city already has, and whether the Plaza exists anywhere
+local have, govAt = {}, nil
+for _, c in ipairs(cities) do
+    local h = {}
+    for _, d in c:GetDistricts():Members() do
+        local row = GameInfo.Districts[d:GetType()]
+        if row then
+            for fam, set in pairs(FAM) do
+                if set[row.DistrictType] then
+                    local ok, x, y = pcall(function() return d:GetX(), d:GetY() end)
+                    h[fam] = { t = row.DistrictType, x = ok and x or -1, y = ok and y or -1 }
+                    if fam == "gov" then govAt = { c = c, x = h.gov.x, y = h.gov.y } end
+                end
+            end
+        end
+    end
+    have[c:GetID()] = h
+    local fresh = false
+    pcall(function() fresh = Map.GetPlot(c:GetX(), c:GetY()):IsFreshWater() end)
+    local prod = 0
+    pcall(function() prod = c:GetYield(PROD.Index) end)
+    local function fmt(e) return e and (e.t .. "@" .. e.x .. "," .. e.y) or "" end
+    print("DPCITY|" .. c:GetID() .. "|" .. cityName(c) .. "|" .. c:GetX() .. "|" .. c:GetY() .. "|" .. (c:IsCapital() and 1 or 0)
+        .. "|" .. (fresh and 1 or 0) .. "|" .. string.format("%.1f", prod) .. "|" .. c:GetPopulation()
+        .. "|" .. fmt(h.iz) .. "|" .. fmt(h.aq) .. "|" .. fmt(h.gov))
+end
+
+for _, c in ipairs(cities) do
+    local h = have[c:GetID()]
+    local aqList, aqType, aqSrc = {}, BASE.aq, "engine"
+    if not h.aq then aqList, aqType, aqSrc = candidates(c, FAM.aq, BASE.aq) end
+    local aqSet = {}
+    for _, q in ipairs(aqList) do aqSet[q:GetIndex()] = q end
+
+    -- Industrial Zone, paired with an Aqueduct next to it when the city has none
+    local izSpots = {}
+    if not h.iz then
+        local izList, izType, izSrc = candidates(c, FAM.iz, BASE.iz)
+        local bonus = bonusFrom(izType, FAM.aq)
+        local rows = {}
+        for _, p in ipairs(izList) do
+            izSpots[p:GetIndex()] = true
+            local adj, asrc = adjacency(p, c, izType, "YIELD_PRODUCTION")
+            local pairQ, pairV = nil, 999
+            if not h.aq and bonus > 0 then
+                for _, q in ipairs(neighbours(p)) do
+                    if aqSet[q:GetIndex()] then
+                        local v = tileValue(q)
+                        if v < pairV then pairQ, pairV = q, v end
+                    end
+                end
+            end
+            local reach, names = 0, {}
+            for _, oc in ipairs(cities) do
+                if Map.GetPlotDistance(p:GetX(), p:GetY(), oc:GetX(), oc:GetY()) <= REACH then
+                    reach = reach + 1
+                    table.insert(names, cityName(oc))
+                end
+            end
+            local _, yields = tileValue(p)
+            table.insert(rows, { p = p, adj = adj, asrc = asrc, pair = pairQ, pb = pairQ and bonus or 0, reach = reach,
+                names = table.concat(names, ";"), yields = yields, note = tileNote(p), v = tileValue(p) })
+        end
+        table.sort(rows, function(a, b)
+            if a.adj + a.pb ~= b.adj + b.pb then return a.adj + a.pb > b.adj + b.pb end
+            if a.reach ~= b.reach then return a.reach > b.reach end
+            return a.v < b.v
+        end)
+        for i = 1, math.min(LIMIT, #rows) do
+            local r = rows[i]
+            print("DPIZ|" .. c:GetID() .. "|" .. r.p:GetX() .. "|" .. r.p:GetY() .. "|" .. r.adj .. "|" .. r.asrc .. "|" .. izSrc
+                .. "|" .. (r.pair and r.pair:GetX() or -1) .. "|" .. (r.pair and r.pair:GetY() or -1) .. "|" .. r.pb
+                .. "|" .. r.reach .. "|" .. r.names .. "|" .. r.yields .. "|" .. r.note .. "|" .. izType
+                .. "|" .. (r.pair and tileNote(r.pair) or ""))
+        end
+        if #rows == 0 then print("DPIZNONE|" .. c:GetID() .. "|" .. izSrc) end
+    end
+
+    -- Aqueduct: next to an existing Industrial Zone is worth its bonus; else
+    -- prefer tiles that leave a legal Industrial Zone spot beside them
+    if not h.aq then
+        local izBonus = 0
+        if h.iz then izBonus = bonusFrom(h.iz.t, FAM.aq) end
+        local rows = {}
+        for _, q in ipairs(aqList) do
+            local nextToIZ, spots = false, 0
+            for _, n in ipairs(neighbours(q)) do
+                if h.iz and n:GetX() == h.iz.x and n:GetY() == h.iz.y then nextToIZ = true end
+                if izSpots[n:GetIndex()] then spots = spots + 1 end
+            end
+            local v, yields = tileValue(q)
+            table.insert(rows, { q = q, gives = nextToIZ and izBonus or 0, spots = spots, v = v, yields = yields, note = tileNote(q) })
+        end
+        table.sort(rows, function(a, b)
+            if a.gives ~= b.gives then return a.gives > b.gives end
+            if a.spots ~= b.spots then return a.spots > b.spots end
+            return a.v < b.v
+        end)
+        for i = 1, math.min(LIMIT, #rows) do
+            local r = rows[i]
+            print("DPAQ|" .. c:GetID() .. "|" .. r.q:GetX() .. "|" .. r.q:GetY() .. "|" .. r.gives .. "|" .. r.spots .. "|" .. aqSrc
+                .. "|" .. r.yields .. "|" .. r.note .. "|" .. aqType)
+        end
+        if #rows == 0 then print("DPAQNONE|" .. c:GetID() .. "|" .. aqSrc) end
+    end
+end
+
+-- Government Plaza: one per civilization; +1 to each adjacent district's yield
+if govAt then
+    print("DPGOVAT|" .. cityName(govAt.c) .. "|" .. govAt.x .. "|" .. govAt.y)
+else
+    local rows = {}
+    for _, c in ipairs(cities) do
+        local list, _, src = candidates(c, FAM.gov, BASE.gov)
+        for _, p in ipairs(list) do
+            local gain, detail, free = 0, {}, 0
+            for _, q in ipairs(neighbours(p)) do
+                local dt = myDistrict(q)
+                if dt then
+                    local v, yt = bonusFrom(dt, FAM.gov)
+                    if v > 0 then
+                        gain = gain + v
+                        table.insert(detail, dt .. ":" .. yt .. ":" .. v)
+                    end
+                elseif freeTile(q, false) and Map.GetPlotDistance(q:GetX(), q:GetY(), c:GetX(), c:GetY()) <= 3 then
+                    free = free + 1
+                end
+            end
+            local v, yields = tileValue(p)
+            table.insert(rows, { c = c, p = p, gain = gain, detail = table.concat(detail, ";"), free = free, src = src,
+                v = v, yields = yields, note = tileNote(p) })
+        end
+    end
+    table.sort(rows, function(a, b)
+        if a.gain ~= b.gain then return a.gain > b.gain end
+        if a.free ~= b.free then return a.free > b.free end
+        if a.c:IsCapital() ~= b.c:IsCapital() then return a.c:IsCapital() end
+        return a.v < b.v
+    end)
+    for i = 1, math.min(LIMIT * 2, #rows) do
+        local r = rows[i]
+        print("DPGOV|" .. r.c:GetID() .. "|" .. r.p:GetX() .. "|" .. r.p:GetY() .. "|" .. r.gain .. "|" .. r.detail .. "|" .. r.free
+            .. "|" .. r.src .. "|" .. r.yields .. "|" .. r.note)
+    end
+end
+print("DPREACH|" .. REACH)
+print("{SENTINEL}")
+""".replace("__LIMIT__", str(int(limit))).replace("{SENTINEL}", SENTINEL)
+    )
+
+
+def build_district_sites_query(district: str, limit: int = 3) -> str:
+    """Rank tiles for one district type in every city that doesn't have it.
+
+    Same sources as build_district_plan_query: the engine's legal tiles and
+    adjacency once unlocked, the ruleset's tables before. On top of each tile's
+    own adjacency, finds the best partner district for it: any district the
+    ruleset says boosts this one (Entertainment Complex or Water Park beside a
+    Theater, Harbor beside a Commercial Hub, Aqueduct or Dam beside an
+    Industrial Zone, the Government Plaza beside anything), when the city
+    lacks it and a legal tile for it sits next to this one.
+    """
+    base = district.strip().upper()
+    return (
+        _LUA_PRELUDE
+        + _LUA_DISTRICT_HELPERS
+        + """
+local LIMIT, BASEX = __LIMIT__, "__BASE__"
+if GameInfo.Districts[BASEX] == nil then print("ERR:UNKNOWN_DISTRICT|" .. BASEX); print("{SENTINEL}"); return end
+local FAMX, MAIN = famOf(BASEX), mainYield(BASEX)
+print("DSINFO|" .. BASEX .. "|" .. (MAIN or "") .. "|" .. (unlocked(BASEX) and 1 or 0) .. "|" .. prereqOf(BASEX))
+
+-- Partners: districts whose adjacency bonus feeds this one's main yield
+-- (civ-unique variants are left to the base type they replace)
+local uniq = {}
+pcall(function() for r in GameInfo.DistrictReplaces() do uniq[r.CivUniqueDistrictType] = true end end)
+local partners = {}
+for _, r in ipairs(rules[BASEX] or {}) do
+    local pd = str(r.AdjacentDistrict) and GameInfo.Districts[r.AdjacentDistrict] or nil
+    if pd and r.YieldType == MAIN and not yes(pd.CityCenter) and not uniq[pd.DistrictType] then
+        partners[pd.DistrictType] = math.max(partners[pd.DistrictType] or 0, r.YieldChange or 0)
+    end
+end
+local GOVF = famOf("DISTRICT_GOVERNMENT")
+local govPlaced = false
+for _, c in ipairs(cities) do if cityHas(c, GOVF) then govPlaced = true end end
+
+for _, c in ipairs(cities) do
+    print("DSCITY|" .. c:GetID() .. "|" .. cityName(c))
+    local has = cityHas(c, FAMX)
+    if has then
+        print("DSHAS|" .. c:GetID() .. "|" .. has.t .. "|" .. has.x .. "|" .. has.y)
+    else
+        local list, dtype, src = candidates(c, FAMX, BASEX)
+        local pTiles = {}
+        for pd, v in pairs(partners) do
+            local pf = famOf(pd)
+            if not cityHas(c, pf) and not (GOVF[pd] and govPlaced) then
+                local pl = candidates(c, pf, pd)
+                local set = {}
+                for _, q in ipairs(pl) do set[q:GetIndex()] = true end
+                pTiles[pd] = { set = set, v = v }
+            end
+        end
+        local rows = {}
+        for _, p in ipairs(list) do
+            local adj, asrc = adjacency(p, c, dtype, MAIN)
+            local bestPd, bestQ, bestV = nil, nil, 0
+            for pd, info in pairs(pTiles) do
+                if info.v > bestV then
+                    for _, q in ipairs(neighbours(p)) do
+                        if info.set[q:GetIndex()] and q:GetIndex() ~= p:GetIndex() then bestPd, bestQ, bestV = pd, q, info.v; break end
+                    end
+                end
+            end
+            local v, yields = tileValue(p)
+            table.insert(rows, { p = p, adj = adj, asrc = asrc, pd = bestPd, q = bestQ, pv = bestV, v = v, yields = yields, note = tileNote(p) })
+        end
+        table.sort(rows, function(a, b)
+            if a.adj + a.pv ~= b.adj + b.pv then return a.adj + a.pv > b.adj + b.pv end
+            if a.adj ~= b.adj then return a.adj > b.adj end
+            return a.v < b.v
+        end)
+        for i = 1, math.min(LIMIT, #rows) do
+            local r = rows[i]
+            print("DSITE|" .. c:GetID() .. "|" .. r.p:GetX() .. "|" .. r.p:GetY() .. "|" .. r.adj .. "|" .. r.asrc .. "|" .. src
+                .. "|" .. (r.pd or "") .. "|" .. (r.q and r.q:GetX() or -1) .. "|" .. (r.q and r.q:GetY() or -1) .. "|" .. r.pv
+                .. "|" .. r.yields .. "|" .. r.note .. "|" .. dtype)
+        end
+        if #rows == 0 then print("DSNONE|" .. c:GetID() .. "|" .. src) end
+    end
+end
+print("{SENTINEL}")
+""".replace("__LIMIT__", str(int(limit))).replace("__BASE__", base.replace('"', "")).replace("{SENTINEL}", SENTINEL)
+    )
+
+
+def parse_district_sites(lines: list[str]) -> dict:
+    out: dict = {"district": "", "yield": "", "unlocked": True, "prereq": "", "cities": {}, "has": [], "sites": [], "none": []}
+    for line in lines:
+        if line.startswith("ERR:UNKNOWN_DISTRICT"):
+            raise ValueError(f"Unknown district '{line.split('|', 1)[-1]}'.")
+        if line.startswith("ERR:"):
+            raise ValueError(line)
+        p = line.split("|")
+        try:
+            if p[0] == "DSINFO":
+                out.update(district=p[1], yield_=p[2], unlocked=p[3] == "1", prereq=p[4])
+                out["yield"] = out.pop("yield_")
+            elif p[0] == "DSCITY":
+                out["cities"][int(p[1])] = p[2]
+            elif p[0] == "DSHAS":
+                out["has"].append({"city_id": int(p[1]), "type": p[2], "x": int(p[3]), "y": int(p[4])})
+            elif p[0] == "DSITE":
+                out["sites"].append({
+                    "city_id": int(p[1]), "x": int(p[2]), "y": int(p[3]), "adjacency": int(float(p[4])),
+                    "adjacency_source": p[5], "tiles_source": p[6],
+                    "partner": p[7] or None, "partner_at": (int(p[8]), int(p[9])) if int(p[8]) >= 0 else None,
+                    "partner_bonus": int(float(p[10])), "tile_yields": p[11], "tile": _split(p[12]), "district_type": p[13],
+                })
+            elif p[0] == "DSNONE":
+                out["none"].append(int(p[1]))
+        except (ValueError, IndexError):
+            continue
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Wiki: a leader's and civ's uniques, straight from the loaded ruleset
+# ---------------------------------------------------------------------------
+
+
+def build_civ_wiki_query(query: str = "") -> str:
+    """Abilities, unique units / buildings / districts / improvements, start
+    bias and AI agenda for one leader, read from GameInfo with the game's own
+    text (Locale.Lookup), so mods and patches are reflected. `query` is a
+    leader type, or text matched against leader and civ names; empty = you.
+    Like the Civilopedia, it describes rules, not anyone's game state.
+    """
+    q = query.strip().replace('"', "").replace("\\", "")
+    return (
+        _LUA_PRELUDE
+        + """
+local Q = "__Q__"
+local function L(key)
+    if key == nil or key == "" then return "" end
+    local ok, v = pcall(function() return Locale.Lookup(key) end)
+    local text = clean(ok and v or key)
+    -- No text in the game for this key (Lookup hands the key back): show nothing
+    if text == key and text:find("^LOC_") then return "" end
+    text = text:gsub("[\\r\\n]+", " ")
+    return text
+end
+local function skip(lt)
+    return lt == "LEADER_DEFAULT" or lt:find("MINOR") or lt:find("BARBARIAN") or lt:find("FREE_CITIES")
+end
+local civOf = {}
+pcall(function() for r in GameInfo.CivilizationLeaders() do civOf[r.LeaderType] = r.CivilizationType end end)
+
+local leaderType = nil
+if Q == "" then
+    pcall(function() leaderType = PlayerConfigurations[me]:GetLeaderTypeName() end)
+elseif GameInfo.Leaders[Q] then
+    leaderType = Q
+else
+    local q, n = string.lower(Q), 0
+    for row in GameInfo.Leaders() do
+        local lt = row.LeaderType
+        if not skip(lt) then
+            local civ = civOf[lt] and GameInfo.Civilizations[civOf[lt]]
+            local hay = string.lower(lt .. " " .. L(row.Name) .. " " .. (civ and (civ.CivilizationType .. " " .. L(civ.Name)) or ""))
+            if hay:find(q, 1, true) then
+                n = n + 1
+                if n <= 12 then print("WIKIMATCH|" .. lt .. "|" .. L(row.Name) .. "|" .. (civ and L(civ.Name) or "")) end
+                leaderType = leaderType or lt
+            end
+        end
+    end
+end
+if leaderType == nil or GameInfo.Leaders[leaderType] == nil then print("ERR:NO_LEADER|" .. Q); print("{SENTINEL}"); return end
+local civType = civOf[leaderType] or ""
+local civRow = GameInfo.Civilizations[civType]
+print("WIKILEADER|" .. leaderType .. "|" .. L(GameInfo.Leaders[leaderType].Name) .. "|" .. civType .. "|" .. (civRow and L(civRow.Name) or ""))
+
+local traits = {}
+local function addTraits(tbl, key, owner, scope)
+    pcall(function()
+        for r in tbl() do
+            if r[key] == owner then
+                traits[r.TraitType] = true
+                local t = GameInfo.Traits[r.TraitType]
+                local name, desc = t and L(t.Name) or "", t and L(t.Description) or ""
+                if name ~= "" and desc ~= "" and not name:find("NONE") then
+                    print("WIKITRAIT|" .. scope .. "|" .. r.TraitType .. "|" .. name .. "|" .. desc)
+                end
+            end
+        end
+    end)
+end
+addTraits(GameInfo.LeaderTraits, "LeaderType", leaderType, "leader")
+addTraits(GameInfo.CivilizationTraits, "CivilizationType", civType, "civ")
+
+local function replaces(tbl, uniqueKey, replacesKey, t)
+    local out = ""
+    pcall(function() for r in tbl() do if r[uniqueKey] == t then out = r[replacesKey] end end end)
+    return out
+end
+for row in GameInfo.Units() do
+    if row.TraitType and traits[row.TraitType] then
+        print("WIKIUNIT|" .. row.UnitType .. "|" .. L(row.Name) .. "|" .. (row.Cost or 0) .. "|" .. (row.Combat or 0) .. "|" .. (row.RangedCombat or 0)
+            .. "|" .. (row.BaseMoves or 0) .. "|" .. (row.PrereqTech or row.PrereqCivic or "") .. "|" .. replaces(GameInfo.UnitReplaces, "CivUniqueUnitType", "ReplacesUnitType", row.UnitType)
+            .. "|" .. L(row.Description))
+    end
+end
+for row in GameInfo.Buildings() do
+    if row.TraitType and traits[row.TraitType] then
+        print("WIKIBUILDING|" .. row.BuildingType .. "|" .. L(row.Name) .. "|" .. (row.Cost or 0) .. "|" .. (row.PrereqTech or row.PrereqCivic or "")
+            .. "|" .. replaces(GameInfo.BuildingReplaces, "CivUniqueBuildingType", "ReplacesBuildingType", row.BuildingType) .. "|" .. L(row.Description))
+    end
+end
+for row in GameInfo.Districts() do
+    if row.TraitType and traits[row.TraitType] then
+        print("WIKIDISTRICT|" .. row.DistrictType .. "|" .. L(row.Name) .. "|" .. (row.Cost or 0) .. "|" .. (row.PrereqTech or row.PrereqCivic or "")
+            .. "|" .. replaces(GameInfo.DistrictReplaces, "CivUniqueDistrictType", "ReplacesDistrictType", row.DistrictType) .. "|" .. L(row.Description))
+    end
+end
+for row in GameInfo.Improvements() do
+    if row.TraitType and traits[row.TraitType] then
+        print("WIKIIMPROVEMENT|" .. row.ImprovementType .. "|" .. L(row.Name) .. "|" .. (row.PrereqTech or row.PrereqCivic or "") .. "|" .. L(row.Description))
+    end
+end
+for _, spec in ipairs({{"StartBiasTerrains", "TerrainType"}, {"StartBiasFeatures", "FeatureType"}, {"StartBiasResources", "ResourceType"}}) do
+    pcall(function()
+        for r in GameInfo[spec[1]]() do
+            if r.CivilizationType == civType then print("WIKIBIAS|" .. r[spec[2]] .. "|" .. (r.Tier or 0)) end
+        end
+    end)
+end
+pcall(function()
+    for r in GameInfo.HistoricalAgendas() do
+        if r.LeaderType == leaderType then
+            local a = GameInfo.Agendas[r.AgendaType]
+            if a then print("WIKIAGENDA|" .. L(a.Name) .. "|" .. L(a.Description)) end
+        end
+    end
+end)
+print("{SENTINEL}")
+""".replace("__Q__", q).replace("{SENTINEL}", SENTINEL)
+    )
+
+
+def parse_civ_wiki(lines: list[str]) -> dict:
+    out: dict = {"leader_type": "", "leader": "", "civ_type": "", "civ": "", "matches": [], "traits": [], "units": [],
+                 "buildings": [], "districts": [], "improvements": [], "start_bias": [], "agendas": []}
+    for line in lines:
+        if line.startswith("ERR:NO_LEADER"):
+            raise ValueError(f"No leader or civilization matches '{line.split('|', 1)[-1]}'.")
+        if line.startswith("ERR:"):
+            raise ValueError(line)
+        p = line.split("|")
+        try:
+            tag = p[0]
+            if tag == "WIKILEADER":
+                out.update(leader_type=p[1], leader=p[2], civ_type=p[3], civ=p[4])
+            elif tag == "WIKIMATCH":
+                out["matches"].append({"leader_type": p[1], "leader": p[2], "civ": p[3]})
+            elif tag == "WIKITRAIT":
+                out["traits"].append({"scope": p[1], "type": p[2], "name": p[3], "description": p[4]})
+            elif tag == "WIKIUNIT":
+                out["units"].append({"type": p[1], "name": p[2], "cost": int(float(p[3])), "combat": int(float(p[4])),
+                                     "ranged": int(float(p[5])), "moves": int(float(p[6])), "unlock": p[7], "replaces": p[8],
+                                     "description": p[9]})
+            elif tag in ("WIKIBUILDING", "WIKIDISTRICT"):
+                out["buildings" if tag == "WIKIBUILDING" else "districts"].append(
+                    {"type": p[1], "name": p[2], "cost": int(float(p[3])), "unlock": p[4], "replaces": p[5], "description": p[6]})
+            elif tag == "WIKIIMPROVEMENT":
+                out["improvements"].append({"type": p[1], "name": p[2], "unlock": p[3], "description": p[4]})
+            elif tag == "WIKIBIAS":
+                out["start_bias"].append({"type": p[1], "tier": int(float(p[2]))})
+            elif tag == "WIKIAGENDA":
+                out["agendas"].append({"name": p[1], "description": p[2]})
+        except (ValueError, IndexError):
+            continue
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Appeal map (Bull Moose Teddy and National Parks)
+# ---------------------------------------------------------------------------
+
+
+def build_appeal_query(city_id: int | None = None) -> str:
+    """Every tile in your cities' borders with its appeal and what drives it:
+    next to a mountain or natural wonder (Bull Moose science), next to woods
+    or a world wonder (Bull Moose culture), the neighbours that cost appeal
+    (Improvements / Districts / Features with negative Appeal in the ruleset),
+    and free neighbouring land where a +appeal district or woods could go.
+    Only your own plots, so nothing hidden is read.
+    """
+    city = -1 if city_id is None else int(city_id)
+    return (
+        _LUA_PRELUDE
+        + _LUA_DISTRICT_HELPERS
+        + """
+local CITY = __CITY__
+local SCI = GameInfo.Yields["YIELD_SCIENCE"]
+local CUL = GameInfo.Yields["YIELD_CULTURE"]
+local function appealOf(tbl, i, key)
+    if i == nil or i < 0 then return 0 end
+    local r = tbl[i]
+    return r and (r.Appeal or 0) or 0
+end
+for _, c in ipairs(cities) do
+    if CITY < 0 or c:GetID() == CITY then
+        print("APPEALCITY|" .. c:GetID() .. "|" .. cityName(c))
+        local ok, owned = pcall(function() return Map.GetCityPlots():GetPurchasedPlots(c) end)
+        for _, idx in ipairs(ok and owned or {}) do
+            local plot = Map.GetPlotByIndex(idx)
+            if plot and plot:GetOwner() == me and not isCityCentre(plot) then
+                local adjM, adjNW, adjW, adjWonder, free = 0, 0, 0, 0, 0
+                local negs = {}
+                for _, n in ipairs(neighbours(plot)) do
+                    if vis:IsRevealed(n:GetIndex()) then
+                        if n:IsMountain() then adjM = adjM + 1 end
+                        if naturalWonder(n) then adjNW = adjNW + 1 end
+                        if rowName(GameInfo.Features, n:GetFeatureType(), "FeatureType") == "FEATURE_FOREST" then adjW = adjW + 1 end
+                        if builtWonder(n) then adjWonder = adjWonder + 1 end
+                        local imp = improvementOf(n)
+                        if imp ~= "" and appealOf(GameInfo.Improvements, n:GetImprovementType(), "") < 0 then
+                            table.insert(negs, imp .. "@" .. n:GetX() .. "," .. n:GetY())
+                        end
+                        local dt = myDistrict(n)
+                        if dt and appealOf(GameInfo.Districts, n:GetDistrictType(), "") < 0 then
+                            table.insert(negs, dt .. "@" .. n:GetX() .. "," .. n:GetY())
+                        end
+                        if freeTile(n, false) and improvementOf(n) == "" then free = free + 1 end
+                    end
+                end
+                local appeal = 0
+                pcall(function() appeal = plot:GetAppeal() end)
+                local sci, cul = 0, 0
+                pcall(function() sci = plot:GetYield(SCI.Index) end)
+                pcall(function() cul = plot:GetYield(CUL.Index) end)
+                local dt = myDistrict(plot) or ""
+                print("APPEAL|" .. c:GetID() .. "|" .. plot:GetX() .. "|" .. plot:GetY() .. "|" .. appeal .. "|" .. adjM .. "|" .. adjNW
+                    .. "|" .. adjW .. "|" .. adjWonder .. "|" .. ((plot:IsMountain() or naturalWonder(plot)) and 1 or 0) .. "|" .. (plot:IsWater() and 1 or 0)
+                    .. "|" .. improvementOf(plot) .. "|" .. dt .. "|" .. rowName(GameInfo.Features, plot:GetFeatureType(), "FeatureType")
+                    .. "|" .. ((plot:GetWorkerCount() or 0) > 0 and 1 or 0) .. "|" .. sci .. "|" .. cul .. "|" .. table.concat(negs, ";") .. "|" .. free)
+            end
+        end
+    end
+end
+print("{SENTINEL}")
+""".replace("__CITY__", str(city)).replace("{SENTINEL}", SENTINEL)
+    )
+
+
+def parse_appeal(lines: list[str]) -> dict:
+    out: dict = {"cities": {}, "tiles": []}
+    for line in lines:
+        if line.startswith("ERR:"):
+            raise ValueError(line)
+        p = line.split("|")
+        try:
+            if p[0] == "APPEALCITY":
+                out["cities"][int(p[1])] = p[2]
+            elif p[0] == "APPEAL":
+                negs = []
+                for item in _split(p[17]):
+                    t, _, xy = item.partition("@")
+                    x, _, y = xy.partition(",")
+                    negs.append({"type": t, "x": int(x), "y": int(y)})
+                out["tiles"].append({
+                    "city_id": int(p[1]), "x": int(p[2]), "y": int(p[3]), "appeal": int(float(p[4])),
+                    "adj_mountains": int(p[5]), "adj_natural_wonders": int(p[6]), "adj_woods": int(p[7]),
+                    "adj_wonders": int(p[8]), "is_mountain_or_wonder": p[9] == "1", "water": p[10] == "1",
+                    "improvement": p[11], "district": p[12], "feature": p[13], "worked": p[14] == "1",
+                    "science": float(p[15]), "culture": float(p[16]), "negatives": negs, "free_neighbours": int(p[18]),
+                })
+        except (ValueError, IndexError):
+            continue
+    return out
+
+
+# ---------------------------------------------------------------------------
+# City-states: envoys and trade routes (Rough Rider Teddy's double envoys)
+# ---------------------------------------------------------------------------
+
+
+def build_city_states_query() -> str:
+    """Met city-states: type, your envoys, the suzerain (named only if you've
+    met them), whether you trade with them, war, and distance from your
+    nearest city to their capital (only if you've revealed it). Also how many
+    envoys you have to give. All of it is on the game's city-state screen.
+    """
+    return (
+        _LUA_PRELUDE
+        + """
+local routesTo = {}
+for _, c in pMe:GetCities():Members() do
+    pcall(function()
+        for _, r in ipairs(c:GetTrade():GetOutgoingRoutes()) do
+            routesTo[r.DestinationCityPlayer] = (routesTo[r.DestinationCityPlayer] or 0) + 1
+        end
+    end)
+end
+local toGive = 0
+pcall(function() toGive = pMe:GetInfluence():GetTokensToGive() end)
+print("CSME|" .. toGive)
+for i = 0, 63 do
+    local p = Players[i]
+    if p and i ~= me and p:IsAlive() and not p:IsMajor() and not p:IsBarbarian() and pDiplo:HasMet(i) then
+        local inf = p:GetInfluence()
+        local okR, can = pcall(function() return inf:CanReceiveInfluence() end)
+        if okR and can then
+            local envoys, suz = 0, -1
+            pcall(function() envoys = inf:GetTokensReceived(me) end)
+            pcall(function() suz = inf:GetSuzerain() end)
+            local suzName = ""
+            if suz == me then suzName = "you"
+            elseif suz ~= nil and suz >= 0 then
+                if pDiplo:HasMet(suz) then suzName = clean(Locale.Lookup(PlayerConfigurations[suz]:GetCivilizationShortDescription()))
+                else suzName = "a civilization you haven't met" end
+            end
+            local kind = ""
+            pcall(function()
+                local lt = PlayerConfigurations[i]:GetLeaderTypeName()
+                local row = GameInfo.Leaders[lt]
+                kind = (row and row.InheritFrom or ""):gsub("LEADER_MINOR_CIV_", "")
+            end)
+            local dist = -1
+            pcall(function()
+                local cap = p:GetCities():GetCapitalCity()
+                if cap and vis:IsRevealed(cap:GetX(), cap:GetY()) then
+                    for _, c in pMe:GetCities():Members() do
+                        local d = Map.GetPlotDistance(c:GetX(), c:GetY(), cap:GetX(), cap:GetY())
+                        if dist < 0 or d < dist then dist = d end
+                    end
+                end
+            end)
+            local war = false
+            pcall(function() war = pDiplo:IsAtWarWith(i) end)
+            print("CS|" .. i .. "|" .. clean(Locale.Lookup(PlayerConfigurations[i]:GetCivilizationShortDescription())) .. "|" .. kind
+                .. "|" .. envoys .. "|" .. suzName .. "|" .. (routesTo[i] or 0) .. "|" .. dist .. "|" .. (war and 1 or 0))
+        end
+    end
+end
+print("{SENTINEL}")
+""".replace("{SENTINEL}", SENTINEL)
+    )
+
+
+def parse_city_states(lines: list[str]) -> dict:
+    out: dict = {"envoys_to_give": 0, "city_states": []}
+    for line in lines:
+        if line.startswith("ERR:"):
+            raise ValueError(line)
+        p = line.split("|")
+        try:
+            if p[0] == "CSME":
+                out["envoys_to_give"] = int(float(p[1]))
+            elif p[0] == "CS":
+                out["city_states"].append({
+                    "player_id": int(p[1]), "name": p[2], "type": p[3].title(), "envoys": int(float(p[4])),
+                    "suzerain": p[5], "routes": int(p[6]), "distance": int(p[7]), "at_war": p[8] == "1",
+                })
+        except (ValueError, IndexError):
+            continue
+    return out
+
+
+def _split(s: str) -> list[str]:
+    return [x for x in s.split(";") if x]
+
+
+def _have(s: str) -> dict | None:
+    if not s:
+        return None
+    t, _, xy = s.partition("@")
+    x, _, y = xy.partition(",")
+    return {"type": t, "x": int(x), "y": int(y)}
+
+
+def parse_district_plan(lines: list[str]) -> dict:
+    plan: dict = {"cities": {}, "unlocked": {}, "prereq": {}, "industrial": [], "aqueduct": [], "government": [],
+                  "government_at": None, "none": [], "reach": 0}
+    for line in lines:
+        if line.startswith("ERR:"):
+            raise ValueError(line)
+        p = line.split("|")
+        try:
+            if p[0] == "DPUNLOCK":
+                plan["unlocked"][p[1]] = p[2] == "1"
+                plan["prereq"][p[1]] = p[3]
+            elif p[0] == "DPCITY":
+                plan["cities"][int(p[1])] = {
+                    "id": int(p[1]), "name": p[2], "x": int(p[3]), "y": int(p[4]), "capital": p[5] == "1",
+                    "fresh_water": p[6] == "1", "production": float(p[7]), "population": int(p[8]),
+                    "industrial": _have(p[9]), "aqueduct": _have(p[10]), "government": _have(p[11]),
+                }
+            elif p[0] == "DPIZ":
+                plan["industrial"].append({
+                    "city_id": int(p[1]), "x": int(p[2]), "y": int(p[3]), "adjacency": int(float(p[4])),
+                    "adjacency_source": p[5], "tiles_source": p[6],
+                    "aqueduct": (int(p[7]), int(p[8])) if int(p[7]) >= 0 else None, "aqueduct_bonus": int(float(p[9])),
+                    "reach": int(p[10]), "reach_cities": _split(p[11]), "tile_yields": p[12], "tile": _split(p[13]),
+                    "district": p[14], "aqueduct_tile": _split(p[15]) if len(p) > 15 else [],
+                })
+            elif p[0] == "DPAQ":
+                plan["aqueduct"].append({
+                    "city_id": int(p[1]), "x": int(p[2]), "y": int(p[3]), "gives_industrial": int(float(p[4])),
+                    "industrial_spots": int(p[5]), "tiles_source": p[6], "tile_yields": p[7], "tile": _split(p[8]),
+                    "district": p[9],
+                })
+            elif p[0] == "DPGOV":
+                plan["government"].append({
+                    "city_id": int(p[1]), "x": int(p[2]), "y": int(p[3]), "gain": int(float(p[4])),
+                    "boosts": [tuple(d.split(":")) for d in _split(p[5])], "free_neighbours": int(p[6]),
+                    "tiles_source": p[7], "tile_yields": p[8], "tile": _split(p[9]),
+                })
+            elif p[0] == "DPGOVAT":
+                plan["government_at"] = {"city": p[1], "x": int(p[2]), "y": int(p[3])}
+            elif p[0] in ("DPIZNONE", "DPAQNONE"):
+                plan["none"].append(("industrial" if p[0] == "DPIZNONE" else "aqueduct", int(p[1])))
+            elif p[0] == "DPREACH":
+                plan["reach"] = int(p[1])
+        except (ValueError, IndexError):
+            continue
+    return plan
 
 
 

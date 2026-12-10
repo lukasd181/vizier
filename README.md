@@ -34,7 +34,7 @@ Tea, and finish Writing, since its eureka is mostly spent anyway."*
 | | |
 |---|---|
 | **19** MCP tools · **4** prompts · **4** Claude Code skills | **28** deterministic rules, ranked and capped at 3 per turn |
-| **117** tests on macOS, Windows and Linux in CI, including the real Lua run against a fake Civ 6 engine | **0** runtime dependencies besides the `mcp` SDK |
+| **140** tests on macOS, Windows and Linux in CI, including the real Lua run against a fake Civ 6 engine | **0** runtime dependencies besides the `mcp` SDK |
 | Game rules **verified by reverse-engineering** the shipped game database | **Verified live** against a running game on macOS |
 
 ---
@@ -92,9 +92,11 @@ Duong, Nov 2026). This repository implements its MVP and v2 quick wins.
 | **Turn watcher** | "What should I do this turn?" | `get_turn_review`, `explain_alert`, `dismiss_alert` |
 | **Fix-it options** | "Fix the unhappiness in Chicago, fastest" | `get_amenity_options`, `get_loyalty_options`, `get_housing_options` |
 | **Map** | "Where should my next city go?" · "Show my luxuries" · "Tack the Campus spot" | `rank_settle_spots`, `get_tile`, `get_tiles`, `highlight_tiles`, `clear_highlights`, `find_park_sites` |
+| **Districts** | "Where do my Theater and Entertainment Complex go?" · "Industrial Zone + Aqueduct?" | `plan_districts` (any district, with the best partner beside it) |
+| **Leaders and wiki** | "How do I play Rough Rider Teddy?" · "What does Gorgo do?" · "Which tiles get Bull Moose's science?" | `get_leader_guide`, `civ_wiki`, `find_appeal_tiles`, `plan_city_states`; prompt `leader-coach` |
 | **Planning** | "Am I on track for science?" · "Remind me: 3 cities by turn 50" | `set_goal`, `get_goal_status`, `add_commitment`, `list_commitments`, `update_commitment` |
 | **Rivals** | "Is anyone about to win?" | `get_rivals` |
-| **Coaching** | "Why did I lose?" | `get_game_review`; prompts `turn-check`, `plan-victory`, `war-check`, `post-game-review` |
+| **Coaching** | "Why did I lose?" | `get_game_review`; prompts `turn-check`, `plan-victory`, `war-check`, `post-game-review`, `leader-coach` |
 
 **The 28 turn-watcher rules**, grouped:
 
@@ -180,7 +182,7 @@ sequenceDiagram
     G-->>S: CITY|… UNIT|… RESEARCH|… DISTUNLOCK|…
     Note over S: fog filter → EmpireSnapshot
     S->>DB: save turn summary, refresh commitments
-    Note over S: 28 rules → rank by severity / root cause → top 3
+    Note over S: 29 rules → rank by severity / root cause → top 3
     S->>DB: record alerts (for explain, dismissals, post-game review)
     S->>G: push top 3 to the in-game panel
     S-->>C: digest + top 3 alerts (with ids and fix tools)
@@ -222,8 +224,10 @@ filters at two layers:
 1. **At the source:** the Lua only emits revealed plots and met civs, and only
    resources your techs reveal (`IsResourceVisible`).
 2. **In Python:** `fog.py` strips anything tagged hidden. For revealed tiles
-   you can't currently see, it keeps only terrain and resources (improvements
-   and owners may have changed since you looked).
+   you can't currently see, it keeps what the game's own hover tooltip shows
+   there (terrain, woods and other features, rivers, appeal, resources) and
+   drops improvements, owners and districts (they may have changed since you
+   looked).
 
 Tests plant hidden markers (an unmet civ, a hidden resource) in raw data and
 fail if any tool output contains them. The same check runs on the real Lua
@@ -313,6 +317,20 @@ its comments: hidden numbers, visual clutter, national parks that are nearly
 impossible to plan. Hence the tile queries and map tacks (`get_tiles`,
 `highlight_tiles`) and `find_park_sites`.
 
+### Zigzagzigal: *Zigzagzigal's Guides - America (GS, all additional content)*
+A Steam Community guide covering America's three personas in depth. Vizier's
+America playbook (`src/vizier/playbooks/america.json`) paraphrases its
+strategy: Bull Moose Teddy's appeal empire, Rough Rider Teddy's
+diplomacy-or-domination fork, Lincoln's Industrial Zone armies, and how to
+counter each. Every ability number in it was checked against the game's rules
+database, and the per-era milestones are checked live against your game.
+
+| Lesson | Where it lives |
+|---|---|
+| Bull Moose: Breathtaking tiles next to mountains or woods; keep mines and Industrial Zones away | `find_appeal_tiles` |
+| Rough Rider: trade route to a city-state first, then envoys (they count double) | `plan_city_states` |
+| Per-persona era goals, governments, policies, wonders, pantheon, counters | `get_leader_guide`, rule `leader_plan` |
+
 ### The game itself, verified with REA
 Rule constants (happiness thresholds, loyalty levels, victory thresholds,
 amenity and housing values, policy amounts, adjacency bonuses, luxury reach)
@@ -335,7 +353,6 @@ differences that led to live rule tables.
 | **Options, not orders** | Server instructions and prompts ask for 2–3 options with trade-offs |
 | **Respects your goal** | Advice follows your declared victory and style, even a roleplay game |
 | **Stays local** | The tuner client refuses any non-localhost host |
-| **Single player only** | Every query first checks the game mode (`IsAnyMultiplayer`, `IsHotseat`, network, PlayByCloud). In a multiplayer game Vizier reads and changes nothing and explains why |
 
 ---
 
@@ -369,6 +386,10 @@ differences that led to live rule tables.
 
 ## Quick start
 
+> **On Windows?** Follow **[SETUP.md](SETUP.md)**: download the ZIP and
+> double-click `Install-Vizier.bat`. It walks you through everything, Python
+> included.
+
 **You need:** Civilization VI (verified on macOS with Gathering Storm), Python
 3.12+, and Claude Code or Claude Desktop.
 
@@ -399,7 +420,7 @@ vizier setup --claude-desktop   # asks before each change; backs up anything it 
 - registers Vizier in Claude Desktop, and prints the one-line command for
   Claude Code.
 
-Then restart Civ 6 and load a **single-player** game.
+Then restart Civ 6 and load a game.
 
 ### 3. Check
 
@@ -452,7 +473,6 @@ Run `vizier doctor` first; it names most problems and their fix.
 |---|---|
 | "Can't reach the game" | Civ 6 isn't running, no game is loaded (the main menu doesn't count), or `EnableTuner` is 0. Run `vizier setup`, restart Civ 6, load a game |
 | It connects, then hangs or times out | The tuner allows **one** connection. Close FireTuner, other Claude sessions using Vizier, or civ6-mcp. If it still hangs, restart Civ 6; the tuner can lock up after a bad connection |
-| "Vizier is single-player only" | A multiplayer, hotseat or PlayByCloud game is loaded. This is deliberate; load a single-player game |
 | Tools don't appear in Claude Code | Start a new session in the repo folder and approve the `vizier` server (`/mcp` shows its status) |
 | Tools don't appear in Claude Desktop | Quit fully (Cmd+Q on Mac) and reopen. Check Settings → Developer, and the log `mcp-server-vizier.log` |
 | A map highlight disappears | Selecting a unit or opening a lens reuses the same layer. Ask to highlight again; map tacks stay until cleared |
@@ -489,12 +509,14 @@ src/vizier/
 ├── paths.py           where Civ 6 and Claude keep files (macOS, Windows, Linux)
 ├── mentor.py          orchestration: source → fog → store → rules
 ├── fog.py             the visibility filter
-├── rules/             28 rules: victory, empire, expansion, era, tempo,
-│                      safety, diplomacy, planning, sanity
+├── rules/             29 rules: victory, empire, expansion, era, tempo,
+│                      safety, diplomacy, planning, leader, sanity
 ├── options.py         fix-it options (amenities, loyalty, housing)
 ├── goals.py           goal status, viability, commitments
 ├── benchmarks.py      CivBench and pro-pace milestones
 ├── gamedata.py        REA-verified rule constants (fallback for live tables)
+├── playbooks/         curated leader strategy (america.json) + live checklist
+├── leaders.py         Bull Moose appeal tiles, Rough Rider city-state plan
 ├── narrate.py         text the LLM reads
 ├── store.py           SQLite memory
 ├── models.py          EmpireSnapshot, CityView, Alert, FixOption, …
@@ -507,7 +529,7 @@ src/vizier/
 mod/VizierAlerts/      optional in-game alert panel (Lua + XML)
 .claude/skills/        turn-check, plan-victory, war-check, post-game-review
 docs/game-data-evidence.md   REA evidence for every game constant
-tests/                 117 tests (see below)
+tests/                 140 tests (see below)
 .github/workflows/     CI: tests on 3 OSes × 2 Python versions; package build check
 ```
 
@@ -529,7 +551,6 @@ tests/                 117 tests (see below)
 | `test_server.py` | Every tool over the MCP protocol, with leak scanning and bad-input handling |
 | `test_mentor.py`, `test_options.py` | End-to-end flows on a recorded mid-game: commitments, camps, fix-it options |
 | `test_admin.py` | `setup` and `doctor` against temporary files: consent, backups, other config left intact, paths per OS |
-| Multiplayer guard (in `test_lua_queries.py`, `test_tuner.py`) | Online, hotseat and PlayByCloud games are refused before anything is read |
 
 CI ([`.github/workflows/tests.yml`](.github/workflows/tests.yml)) runs the
 suite on macOS, Windows and Linux with Python 3.12 and 3.13, then builds the
@@ -575,6 +596,9 @@ run against a real game; the commit messages note what was verified live.
 - **Herson:** *Civ 6 Overexplained: How to play the early game like a Pro*,
   YouTube, Apr 25, 2026.
 - **Suede:** *6 issues I had with Civ 6*, YouTube, Aug 2024 (cited in the spec).
+- **Zigzagzigal:** *Zigzagzigal's Guides - America (GS, all additional
+  content)*, Steam Community guide (updated with Abraham Lincoln, Dec 2022).
+  Source of the America playbook's strategy, paraphrased.
 - **Spec:** Hung Duong, *Civ 6 Mentor MCP: High-Value Asks & Features*,
   Nov 22, 2026.
 - **REA:** [github.com/morluto/rea](https://github.com/morluto/rea), used to
